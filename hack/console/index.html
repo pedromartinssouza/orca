@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORCA e2e console</title>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1b1f24; --card:#fff; --line:#d5d9e0; --ok:#1a7f37; --bad:#cf222e; --na:#8a93a0; --warn:#9a6700; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151a; --fg:#e4e7ec; --card:#1b2028; --line:#333b47; --ok:#3fb950; --bad:#f85149; --na:#7d8590; --warn:#d29922; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { padding:8px 16px; border-bottom:1px solid var(--line); font-weight:600; }
+  #err { display:none; background:var(--bad); color:#fff; padding:8px 16px; }
+  main { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px; padding:12px; align-items:start; }
+  @media (max-width: 1000px) { main { grid-template-columns:1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px; min-width:0; }
+  h2 { margin:0 0 8px; font-size:15px; }
+  h3 { margin:8px 0 4px; font-size:13px; }
+  .card { border:1px solid var(--line); border-radius:6px; padding:8px; margin-bottom:10px; }
+  .badge { display:inline-block; padding:1px 8px; margin:1px 2px 1px 0; border-radius:10px; color:#fff; font-size:12px; cursor:help; }
+  .True { background:var(--ok); } .False { background:var(--bad); } .Unknown, .none { background:var(--na); }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  td, th { border:1px solid var(--line); padding:2px 5px; text-align:left; }
+  button { margin:1px; cursor:pointer; }
+  .mono { font-family:ui-monospace, monospace; font-size:12px; word-break:break-all; }
+  .warn { color:var(--bad); font-weight:600; }
+  .ok { color:var(--ok); } .muted { color:var(--na); }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .ev { font-size:12px; border-bottom:1px solid var(--line); padding:2px 0; }
+  .ev.Warning { color:var(--warn); }
+</style>
+</head>
+<body>
+<header>ORCA e2e console <span class="muted" id="ts"></span></header>
+<div id="err"></div>
+<main>
+  <section><h2>Nodes</h2><div id="nodes"></div></section>
+  <section>
+    <h2>dApps</h2>
+    <form id="create">
+      <input id="name" placeholder="name" required pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?">
+      <select id="node"></select>
+      <button>Create</button>
+    </form>
+    <div id="dapps"></div>
+  </section>
+  <section>
+    <h2>Events</h2><div id="events"></div>
+    <h2 style="margin-top:14px">Scenarios</h2><div id="scenarios" class="muted">Not available yet.</div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ENC = encodeURIComponent;
+let errTimer = 0;
+
+function showErr(msg) {
+  const e = $("err");
+  e.textContent = msg; e.style.display = "block";
+  clearTimeout(errTimer);
+  errTimer = setTimeout(() => { e.style.display = "none"; }, 8000);
+}
+
+async function api(method, path, body) {
+  try {
+    const r = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  } catch (e) { showErr(method + " " + path + ": " + e.message); return null; }
+}
+
+// Event delegation: buttons carry data-act and data-args, so re-rendering never loses handlers.
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  const a = JSON.parse(b.dataset.args);
+  if (b.dataset.act === "gw") await api("POST", `/api/gateway/${ENC(a.node)}/${a.action}`, { dappId: a.id });
+  if (b.dataset.act === "update") await api("POST", `/api/dapps/${ENC(a.name)}/update`);
+  if (b.dataset.act === "delete" && confirm("Delete " + a.name + "?")) await api("DELETE", `/api/dapps/${ENC(a.name)}`);
+  refresh();
+});
+document.addEventListener("change", async ev => {
+  const t = ev.target;
+  if (t.dataset.auto) { await api("POST", `/api/gateway/${ENC(t.dataset.auto)}/auto`, { on: t.checked }); refresh(); }
+});
+$("create").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  if (await api("POST", "/api/dapps", { name: $("name").value, node: $("node").value })) $("name").value = "";
+  refresh();
+});
+
+const arg = o => esc(JSON.stringify(o));
+const btn = (label, act, o) => `<button data-act="${act}" data-args="${arg(o)}">${label}</button>`;
+
+function renderNodes(s) {
+  const nodes = [...new Set([...(s.Nodes || []), ...(s.Inventories || []).map(i => i.metadata.name)])];
+  $("nodes").innerHTML = nodes.map(n => {
+    const inv = (s.Inventories || []).find(i => i.metadata.name === n);
+    const gw = (s.Pods || []).filter(p => p.metadata.namespace === "orca-system" && p.spec.nodeName === n);
+    const dep = (s.Gateways || []).find(d => (d.spec.template.spec.nodeSelector || {})["kubernetes.io/hostname"] === n);
+    const phase = gw.length ? gw.map(p => p.status.phase).join(",") : (dep ? "Deployment, no pod" : "no Gateway");
+    const spec = inv?.spec?.entries || [], st = inv?.status?.entries || [];
+    const err = (s.AutoErrors || {})[n];
+    return `<div class="card"><b>${esc(n)}</b> Gateway pod: <span class="${phase === "Running" ? "ok" : "warn"}">${esc(phase)}</span>
+      <label style="float:right"><input type="checkbox" data-auto="${esc(n)}" ${s.Auto?.[n] ? "checked" : ""}> Auto</label>
+      ${err ? `<div class="warn">Auto error: ${esc(err)}</div>` : ""}
+      <div class="cols"><div><h3>Inventory spec</h3><table>
+        <tr><th>ID</th><th>gen</th><th>tokenHash</th><th>dApp</th></tr>
+        ${spec.map(e => `<tr><td>${e.dappId}</td><td>${e.generation}</td><td class="mono" title="${esc(e.tokenHash)}">${esc((e.tokenHash || "").slice(0, 8))}</td><td>${esc(e.dapp?.name)}</td></tr>`).join("")}
+      </table></div><div><h3>Inventory status</h3><table>
+        <tr><th>ID</th><th>gen</th><th>Reg</th><th>Adv</th></tr>
+        ${st.map(e => `<tr><td>${e.dappId}</td><td>${e.generation}</td><td>${e.registered ? "yes" : "no"}</td><td>${e.advertised ? "yes" : "no"}</td></tr>`).join("")}
+      </table></div></div>
+      ${spec.map(e => `<div>ID ${e.dappId}: ${["register", "advertise", "withdraw"].map(a =>
+        btn(a[0].toUpperCase() + a.slice(1), "gw", { node: n, id: e.dappId, action: a })).join("")}</div>`).join("")}
+    </div>`;
+  }).join("") || '<span class="muted">No nodes.</span>';
+  const sel = $("node"), cur = sel.value;
+  const names = (s.Nodes || []);
+  if (sel.options.length !== names.length || names.some((x, i) => sel.options[i].value !== x)) {
+    sel.innerHTML = names.map(x => `<option>${esc(x)}</option>`).join("");
+    if (names.includes(cur)) sel.value = cur;
+  }
+}
+
+function renderDapps(s) {
+  $("dapps").innerHTML = (s.Dapps || []).map(d => {
+    const name = d.metadata.name, node = d.spec.nodeName;
+    const conds = ["GatewayReady", "Installed", "Registered", "Advertised", "Ready"].map(t => {
+      const c = (d.status?.conditions || []).find(x => x.type === t);
+      const tip = c ? `${c.reason || ""}: ${c.message || ""}` : "condition not set";
+      return `<span class="badge ${c ? c.status : "none"}" title="${esc(tip)}">${t}</span>`;
+    }).join("");
+    const other = (d.status?.conditions || []).filter(c => !["GatewayReady", "Installed", "Registered", "Advertised", "Ready"].includes(c.type))
+      .map(c => `<span class="badge ${c.status}" title="${esc(c.reason + ": " + c.message)}">${esc(c.type)}</span>`).join("");
+    const id = d.status?.dappId;
+    const inv = (s.Inventories || []).find(i => i.metadata.name === node);
+    const entry = (inv?.spec?.entries || []).find(e => e.dappId === id);
+    const secs = (s.Secrets || []).filter(x => x.Name.startsWith(`${d.metadata.namespace}-${name}-e3-`));
+    const secTxt = secs.length ? secs.map(x => {
+      const m = entry && entry.tokenHash === x.TokenHash;
+      return `<span class="mono">${esc(x.Name)}</span> <span class="${m ? "ok" : "warn"}">${m ? "hash matches inventory" : "hash differs from inventory"}</span>`;
+    }).join("<br>") : '<span class="muted">none</span>';
+    const ref = d.status?.helmReleaseRef || "";
+    const hr = (s.HelmReleases || []).find(h => ref ? ref.endsWith(h.metadata.name) : h.metadata.name === name);
+    const hrc = (hr?.status?.conditions || []).find(c => c.type === "Ready");
+    const pods = (s.Pods || []).filter(p => p.metadata.namespace === "e2e-dapps" && p.metadata.name.startsWith(d.spec.helm?.releaseName || name));
+    return `<div class="card"><b>${esc(name)}</b> on ${esc(node)}, dappId <b>${id ?? "-"}</b>, gen ${d.metadata.generation}
+      ${d.metadata.deletionTimestamp ? '<span class="warn">deleting</span>' : ""}
+      <div>${conds}${other}</div>
+      <div>Secret: ${secTxt}</div>
+      <div>HelmRelease: ${hr ? `<span class="badge ${hrc ? hrc.status : "none"}" title="${esc(hrc ? hrc.reason + ": " + hrc.message : "")}">${esc(hr.metadata.name)} Ready</span>` : '<span class="muted">none</span>'}</div>
+      <div>Pods: ${pods.map(p => `${esc(p.metadata.name)} ${esc(p.status.phase)} on ${esc(p.spec.nodeName || "unscheduled")}`).join("; ") || '<span class="muted">none</span>'}</div>
+      ${btn("Update", "update", { name })}${btn("Delete", "delete", { name })}</div>`;
+  }).join("") || '<span class="muted">No dApps.</span>';
+}
+
+function renderEvents(s) {
+  const t = e => e.lastTimestamp || e.eventTime || e.metadata.creationTimestamp || "";
+  $("events").innerHTML = [...(s.Events || [])].reverse().map(e =>
+    `<div class="ev ${esc(e.type)}"><span class="muted">${esc(String(t(e)).slice(11, 19))}</span> ${esc(e.metadata.namespace)}
+     ${esc(e.involvedObject?.kind)}/${esc(e.involvedObject?.name)} ${esc(e.reason)}: ${esc(e.message)}</div>`).join("") || '<span class="muted">No events.</span>';
+}
+
+async function refresh() {
+  const s = await api("GET", "/api/state");
+  if (!s) return;
+  renderNodes(s); renderDapps(s); renderEvents(s);
+  $("ts").textContent = "updated " + new Date().toLocaleTimeString();
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

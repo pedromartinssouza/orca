@@ -3,9 +3,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -49,11 +55,16 @@ func main() {
 
 	if err := run(*addr, *runScenarios); err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
+		if errors.Is(err, errNotImplemented) {
+			os.Exit(exitUsageError)
+		}
 		os.Exit(1)
 	}
 }
 
-func run(_ string, runScenarios bool) error {
+var errNotImplemented = errors.New("not implemented yet")
+
+func run(addr string, runScenarios bool) error {
 	cfg := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{})
 	raw, err := cfg.RawConfig()
@@ -82,11 +93,22 @@ func run(_ string, runScenarios bool) error {
 	if err != nil {
 		return err
 	}
-	_ = &Console{Admin: admin, Gateway: gw, Clientset: cs} // HTTP wiring comes in Task 3
+	c := &Console{Admin: admin, Gateway: gw, Clientset: cs}
 
 	if runScenarios {
-		fmt.Fprintln(os.Stderr, "not implemented yet")
-		os.Exit(exitUsageError)
+		return errNotImplemented // Task 4
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go c.runAuto(ctx)
+	srv := &http.Server{Addr: addr, Handler: c.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	fmt.Fprintln(os.Stderr, "console listening on http://"+addr)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
 	return nil
 }

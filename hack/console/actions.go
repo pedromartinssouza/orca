@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -34,8 +35,9 @@ type Console struct {
 	Gateway   client.Client // impersonates system:serviceaccount:orca-system:orca-gateway
 	Clientset kubernetes.Interface
 
-	mu   sync.Mutex
-	auto map[string]bool
+	mu      sync.Mutex
+	auto    map[string]bool
+	autoErr map[string]string // last runAuto error per node, cleared on success
 }
 
 // GatewayAction is one simulated Gateway step on a dApp ID.
@@ -203,4 +205,30 @@ func (c *Console) runAuto(ctx context.Context) {
 			})
 		}
 	}
+}
+
+// recordAuto stores err as the last auto error for node, or clears it when err is nil.
+func (c *Console) recordAuto(node string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		delete(c.autoErr, node)
+		return
+	}
+	if c.autoErr == nil {
+		c.autoErr = map[string]string{}
+	}
+	c.autoErr[node] = err.Error()
+}
+
+func (c *Console) autoErrors() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.autoErr)
+}
+
+func (c *Console) autoState() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.auto)
 }
