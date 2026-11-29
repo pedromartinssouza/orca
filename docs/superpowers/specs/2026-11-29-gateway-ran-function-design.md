@@ -40,6 +40,15 @@ E2SM-DAPP is "the E2SM-DAPP custom service model of the dApp framework (nGRG RR-
 - E3 dApp ID range `1..100` matches ORCA's; E2SM-DAPP `dapp-id` is wider. No conflict.
 - ORCA: `orca-gateway-<node>` Deployment in `orca-system`, `nodeName`-pinned, SA `orca-gateway`, image from `--gateway-image`, no volumes yet.
 
+## Spike result (Goal 0, 2026-11-29: passed)
+
+From a throwaway Python E2 node (fake `gnb_999_099_000abc`, ocudu-sandbox `NOTES.md` 31d0bb0, report in `.superpowers/spike-ric-service-update.md`): e2mgr/e2term 6.0.7 acknowledge Added, Modified and Deleted in about 10 ms and e2mgr reflects each in under 0.25 s. `GET /v1/nodeb/<name>` returns `ranFunctions` with id, oid, revision (omitted when 0) and the definition as uppercase hex, so the stored E2SM-DAPP definition can be decoded straight from REST. Consequences for this design:
+- The hook starts the external function at revision 1 (OCUDU sends 0 for KPM/RC).
+- e2mgr's `connectionStatus` notices a dropped association only after 20 s to 2 min, so the Gateway leaving must always produce an explicit Deleted (as designed), never rely on connection loss.
+- A new E2 Setup replaces the stored list: the hook must include ID 255 in every E2 Setup while a Gateway is registered (as designed).
+- e2mgr never sent RIC Service Query in the spike; Query handling stays in scope because E2AP requires it, but it is not on the Milestone 1 path.
+- e2mgr 6.0.7 cannot delete a gNB record; test E2 Nodes stay as DISCONNECTED entries. Use real node IDs or accept the leftovers.
+
 ## Approaches
 
 - **A (picked by Helena): generic E2 hook in the DU, E2SM-DAPP and E3 policy in the Gateway pod.** The DU gains RIC Service Update/Query handling and a registry of external RAN Functions fed over a node-local Unix socket; the pod sends already encoded RAN Function Definitions. The pod also hosts the E3 agent (libe3); the DU only exports raw E3 data over the same channel (Milestone 3).
