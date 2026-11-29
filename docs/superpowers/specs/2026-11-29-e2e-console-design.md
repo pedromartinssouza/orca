@@ -35,7 +35,7 @@ She wants a screen where she triggers the actions herself (create a dApp, simula
 - Host: 15 GB RAM. `multi-node-cluster` was stopped (containers stopped, not deleted) on 2026-11-29 with Helena's OK, leaving about 6 GB free next to the ocudu-sandbox.
 - No new Go dependencies: `client-go` v0.33, `controller-runtime` v0.21 and the Flux APIs are already in `go.mod`.
 - The Gateway image is a placeholder (`registry.k8s.io/pause:3.10`), as in the 2026-11-24 live test.
-- The dApp chart is podinfo (as in `validation/dapp-sample.yaml`). It does not mount the token; the check is that the HelmRelease value `orca.e3TokenSecret` names the current Secret.
+- The dApp chart is the sample chart of `validation/dapp-sample.yaml` (`oci://ghcr.io/pedromartinssouza/charts`, `dapp-sample-app` 0.1.0). It does not mount the token; the check is that the HelmRelease value `orca.e3TokenSecret` names the current Secret.
 - Flux needs internet to pull the podinfo chart.
 
 ## Approaches
@@ -93,7 +93,7 @@ Each scenario sets up its own DappManifests with unique names in namespace `e2e`
 2. **Gateway confirms.** Status `registered` then `advertised`: `Registered=True`, then `Advertised=True`, then `Ready=True`.
 3. **Delete waits for withdraw.** After delete: spec entry gone, `Ready=False/WaitingForWithdraw`, dApp pod still Running. After the Gateway removes its status entry: DappManifest, Secret, HelmRelease, inventory and Gateway Deployment gone.
 4. **Two dApps on one node.** Distinct IDs, one Gateway Deployment. Deleting one leaves the other `Ready=True` and the Gateway running.
-5. **Update rotates the token.** Change the chart version: entry `generation` +1, new `tokenHash`, new Secret name, old Secret pruned, HelmRelease points to the new Secret, `dappId` unchanged.
+5. **Update rotates the token.** Change the DappManifest spec (add a toleration, which bumps `metadata.generation`; no second chart version is needed): entry `generation` +1, new `tokenHash`, new Secret name, old Secret pruned, HelmRelease points to the new Secret, `dappId` unchanged.
 6. **Two nodes.** One inventory and one Gateway per node, each Gateway on its own node.
 7. **No ID reuse.** dApp A (ID x) deleted but its status entry kept; a new dApp B on the same node does not get x. After the status entry is removed, the next new dApp gets x (`allocateDappID` always picks the lowest free ID).
 8. **Dead Gateway blocks delete.** The Gateway never confirms withdrawal: after delete, the DappManifest stays with `WaitingForWithdraw` for the whole timeout window (known limitation, shown as "expected: blocked"). Cleanup then removes the status entry.
