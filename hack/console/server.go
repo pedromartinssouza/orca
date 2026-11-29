@@ -3,7 +3,11 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 //go:embed index.html
@@ -21,10 +25,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
-	if _, ok := err.(badInput); ok {
+	var bi badInput
+	if errors.As(err, &bi) {
 		code = http.StatusBadRequest
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func validName(kind, v string) error {
+	if errs := validation.IsDNS1123Label(v); len(errs) > 0 {
+		return badInput("invalid " + kind + " " + v + ": " + strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func decode(r *http.Request, v any) error {
@@ -63,20 +75,32 @@ func (c *Console) Handler() http.Handler {
 			writeErr(w, err)
 			return
 		}
-		if b.Name == "" || b.Node == "" {
-			writeErr(w, badInput("name and node are required"))
+		if err := errors.Join(validName("name", b.Name), validName("node", b.Node)); err != nil {
+			writeErr(w, badInput(err.Error()))
 			return
 		}
 		reply(w, http.StatusCreated, c.CreateDapp(r.Context(), b.Name, b.Node))
 	})
 	mux.HandleFunc("POST /api/dapps/{name}/update", func(w http.ResponseWriter, r *http.Request) {
+		if err := validName("name", r.PathValue("name")); err != nil {
+			writeErr(w, err)
+			return
+		}
 		reply(w, http.StatusOK, c.UpdateDapp(r.Context(), r.PathValue("name")))
 	})
 	mux.HandleFunc("DELETE /api/dapps/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if err := validName("name", r.PathValue("name")); err != nil {
+			writeErr(w, err)
+			return
+		}
 		reply(w, http.StatusOK, c.DeleteDapp(r.Context(), r.PathValue("name")))
 	})
 	mux.HandleFunc("POST /api/gateway/{node}/auto", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ On bool }
+		if err := validName("node", r.PathValue("node")); err != nil {
+			writeErr(w, err)
+			return
+		}
 		if err := decode(r, &b); err != nil {
 			writeErr(w, err)
 			return
@@ -91,8 +115,16 @@ func (c *Console) Handler() http.Handler {
 			return
 		}
 		var b struct{ DappID int32 }
+		if err := validName("node", r.PathValue("node")); err != nil {
+			writeErr(w, err)
+			return
+		}
 		if err := decode(r, &b); err != nil {
 			writeErr(w, err)
+			return
+		}
+		if b.DappID <= 0 {
+			writeErr(w, badInput("dappId must be positive"))
 			return
 		}
 		reply(w, http.StatusOK, c.GatewayDo(r.Context(), r.PathValue("node"), b.DappID, a))

@@ -85,3 +85,28 @@ func TestAutoErrorRecorded(t *testing.T) {
 		t.Fatal("error not cleared")
 	}
 }
+
+func TestInputValidation(t *testing.T) {
+	h := newTestConsole(t).Handler()
+	for _, tc := range []struct{ m, p, b string }{
+		{"POST", "/api/dapps", `{"name":"Bad_Name","node":"n"}`},
+		{"POST", "/api/dapps/Bad_Name/update", ``},
+		{"DELETE", "/api/dapps/Bad_Name", ``},
+		{"POST", "/api/gateway/n/register", `{}`},
+		{"POST", "/api/gateway/n/register", `{"dappId":0}`},
+		{"POST", "/api/gateway/Bad_Node/auto", `{"on":true}`},
+	} {
+		if rr := do(h, tc.m, tc.p, tc.b); rr.Code != http.StatusBadRequest {
+			t.Errorf("%s %s %s: code %d", tc.m, tc.p, tc.b, rr.Code)
+		}
+	}
+}
+
+func TestAutoTickRecordsError(t *testing.T) {
+	c := newTestConsole(t)
+	c.SetAuto("missing", true)
+	c.autoTick(t.Context())
+	if c.autoErrors()["missing"] == "" {
+		t.Fatal("auto error not recorded for missing inventory")
+	}
+}

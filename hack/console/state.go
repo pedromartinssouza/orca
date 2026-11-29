@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	gatewayNS   = "orca-system"
-	maxEvents   = 50
-	controlPlne = "node-role.kubernetes.io/control-plane"
+	gatewayNS    = "orca-system"
+	maxEvents    = 50
+	controlPlane = "node-role.kubernetes.io/control-plane"
 )
 
 // SecretInfo identifies a managed Secret by name and the SHA-256 hex of data.token (never the token).
@@ -90,7 +90,7 @@ func (c *Console) Snapshot(ctx context.Context) (*Snapshot, error) {
 		s.Secrets = append(s.Secrets, SecretInfo{sec.Namespace, sec.Name, hex.EncodeToString(h[:])})
 	}
 	for _, n := range nodes.Items {
-		if _, cp := n.Labels[controlPlne]; !cp {
+		if _, cp := n.Labels[controlPlane]; !cp {
 			s.Nodes = append(s.Nodes, n.Name)
 		}
 	}

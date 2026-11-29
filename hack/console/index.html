@@ -55,7 +55,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ENC = encodeURIComponent;
-let errTimer = 0;
+let errTimer = 0, staleSince = "";
 
 function showErr(msg) {
   const e = $("err");
@@ -101,7 +101,7 @@ function renderNodes(s) {
   $("nodes").innerHTML = nodes.map(n => {
     const inv = (s.Inventories || []).find(i => i.metadata.name === n);
     const gw = (s.Pods || []).filter(p => p.metadata.namespace === "orca-system" && p.spec.nodeName === n);
-    const dep = (s.Gateways || []).find(d => (d.spec.template.spec.nodeSelector || {})["kubernetes.io/hostname"] === n);
+    const dep = (s.Gateways || []).find(d => d.metadata.name === "orca-gateway-" + n || d.spec.template.spec.nodeName === n);
     const phase = gw.length ? gw.map(p => p.status.phase).join(",") : (dep ? "Deployment, no pod" : "no Gateway");
     const spec = inv?.spec?.entries || [], st = inv?.status?.entries || [];
     const err = (s.AutoErrors || {})[n];
@@ -110,12 +110,12 @@ function renderNodes(s) {
       ${err ? `<div class="warn">Auto error: ${esc(err)}</div>` : ""}
       <div class="cols"><div><h3>Inventory spec</h3><table>
         <tr><th>ID</th><th>gen</th><th>tokenHash</th><th>dApp</th></tr>
-        ${spec.map(e => `<tr><td>${e.dappId}</td><td>${e.generation}</td><td class="mono" title="${esc(e.tokenHash)}">${esc((e.tokenHash || "").slice(0, 8))}</td><td>${esc(e.dapp?.name)}</td></tr>`).join("")}
+        ${spec.map(e => `<tr><td>${esc(e.dappId)}</td><td>${esc(e.generation)}</td><td class="mono" title="${esc(e.tokenHash)}">${esc((e.tokenHash || "").slice(0, 8))}</td><td>${esc(e.dapp?.name)}</td></tr>`).join("")}
       </table></div><div><h3>Inventory status</h3><table>
         <tr><th>ID</th><th>gen</th><th>Reg</th><th>Adv</th></tr>
-        ${st.map(e => `<tr><td>${e.dappId}</td><td>${e.generation}</td><td>${e.registered ? "yes" : "no"}</td><td>${e.advertised ? "yes" : "no"}</td></tr>`).join("")}
+        ${st.map(e => `<tr><td>${esc(e.dappId)}</td><td>${esc(e.generation)}</td><td>${e.registered ? "yes" : "no"}</td><td>${e.advertised ? "yes" : "no"}</td></tr>`).join("")}
       </table></div></div>
-      ${spec.map(e => `<div>ID ${e.dappId}: ${["register", "advertise", "withdraw"].map(a =>
+      ${spec.map(e => `<div>ID ${esc(e.dappId)}: ${["register", "advertise", "withdraw"].map(a =>
         btn(a[0].toUpperCase() + a.slice(1), "gw", { node: n, id: e.dappId, action: a })).join("")}</div>`).join("")}
     </div>`;
   }).join("") || '<span class="muted">No nodes.</span>';
@@ -133,27 +133,28 @@ function renderDapps(s) {
     const conds = ["GatewayReady", "Installed", "Registered", "Advertised", "Ready"].map(t => {
       const c = (d.status?.conditions || []).find(x => x.type === t);
       const tip = c ? `${c.reason || ""}: ${c.message || ""}` : "condition not set";
-      return `<span class="badge ${c ? c.status : "none"}" title="${esc(tip)}">${t}</span>`;
+      return `<span class="badge ${esc(c ? c.status : "none")}" title="${esc(tip)}">${t}</span>`;
     }).join("");
     const other = (d.status?.conditions || []).filter(c => !["GatewayReady", "Installed", "Registered", "Advertised", "Ready"].includes(c.type))
-      .map(c => `<span class="badge ${c.status}" title="${esc(c.reason + ": " + c.message)}">${esc(c.type)}</span>`).join("");
-    const id = d.status?.dappId;
+      .map(c => `<span class="badge ${esc(c.status)}" title="${esc(c.reason + ": " + c.message)}">${esc(c.type)}</span>`).join("");
+    const id = d.status?.dappId, rel = d.spec.helm?.releaseName || name;
     const inv = (s.Inventories || []).find(i => i.metadata.name === node);
     const entry = (inv?.spec?.entries || []).find(e => e.dappId === id);
-    const secs = (s.Secrets || []).filter(x => x.Name.startsWith(`${d.metadata.namespace}-${name}-e3-`));
+    const ref = d.status?.helmReleaseRef || "";
+    const hr = (s.HelmReleases || []).find(h => ref ? ref.endsWith(h.metadata.name) : h.metadata.name === name);
+    const secName = hr?.spec?.values?.orca?.e3TokenSecret;
+    const secs = (s.Secrets || []).filter(x => x.Name === secName);
     const secTxt = secs.length ? secs.map(x => {
       const m = entry && entry.tokenHash === x.TokenHash;
       return `<span class="mono">${esc(x.Name)}</span> <span class="${m ? "ok" : "warn"}">${m ? "hash matches inventory" : "hash differs from inventory"}</span>`;
     }).join("<br>") : '<span class="muted">none</span>';
-    const ref = d.status?.helmReleaseRef || "";
-    const hr = (s.HelmReleases || []).find(h => ref ? ref.endsWith(h.metadata.name) : h.metadata.name === name);
     const hrc = (hr?.status?.conditions || []).find(c => c.type === "Ready");
-    const pods = (s.Pods || []).filter(p => p.metadata.namespace === "e2e-dapps" && p.metadata.name.startsWith(d.spec.helm?.releaseName || name));
-    return `<div class="card"><b>${esc(name)}</b> on ${esc(node)}, dappId <b>${id ?? "-"}</b>, gen ${d.metadata.generation}
+    const pods = (s.Pods || []).filter(p => p.metadata.namespace === "e2e-dapps" && p.metadata.name.startsWith(rel + "-") && /^[a-z0-9]+-[a-z0-9]+$/.test(p.metadata.name.slice(rel.length + 1)));
+    return `<div class="card"><b>${esc(name)}</b> on ${esc(node)}, dappId <b>${esc(id ?? "-")}</b>, gen ${esc(d.metadata.generation)}
       ${d.metadata.deletionTimestamp ? '<span class="warn">deleting</span>' : ""}
       <div>${conds}${other}</div>
       <div>Secret: ${secTxt}</div>
-      <div>HelmRelease: ${hr ? `<span class="badge ${hrc ? hrc.status : "none"}" title="${esc(hrc ? hrc.reason + ": " + hrc.message : "")}">${esc(hr.metadata.name)} Ready</span>` : '<span class="muted">none</span>'}</div>
+      <div>HelmRelease: ${hr ? `<span class="badge ${esc(hrc ? hrc.status : "none")}" title="${esc(hrc ? hrc.reason + ": " + hrc.message : "")}">${esc(hr.metadata.name)} Ready</span>` : '<span class="muted">none</span>'}</div>
       <div>Pods: ${pods.map(p => `${esc(p.metadata.name)} ${esc(p.status.phase)} on ${esc(p.spec.nodeName || "unscheduled")}`).join("; ") || '<span class="muted">none</span>'}</div>
       ${btn("Update", "update", { name })}${btn("Delete", "delete", { name })}</div>`;
   }).join("") || '<span class="muted">No dApps.</span>';
@@ -168,7 +169,12 @@ function renderEvents(s) {
 
 async function refresh() {
   const s = await api("GET", "/api/state");
-  if (!s) return;
+  if (!s) {
+    if (!staleSince) staleSince = new Date().toLocaleTimeString();
+    $("ts").textContent = "STALE since " + staleSince;
+    return;
+  }
+  staleSince = "";
   renderNodes(s); renderDapps(s); renderEvents(s);
   $("ts").textContent = "updated " + new Date().toLocaleTimeString();
 }

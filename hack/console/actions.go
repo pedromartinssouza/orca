@@ -184,26 +184,25 @@ func (c *Console) runAuto(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			c.autoTick(ctx)
 		}
-		c.mu.Lock()
-		var nodes []string
-		for n, on := range c.auto {
-			if on {
-				nodes = append(nodes, n)
+	}
+}
+
+// autoTick runs one automatic Gateway pass; the last error per node is kept for the page.
+func (c *Console) autoTick(ctx context.Context) {
+	for n, on := range c.autoState() {
+		if !on {
+			continue
+		}
+		c.recordAuto(n, c.gatewayPatch(ctx, n, func(inv *cachev1alpha1.DappInventory) error {
+			want := autoStatus(inv.Spec.Entries, inv.Status.Entries)
+			if slices.Equal(want, inv.Status.Entries) {
+				return errNoChange
 			}
-		}
-		c.mu.Unlock()
-		for _, n := range nodes {
-			// Errors are transient (node or inventory not there yet); the next tick retries.
-			_ = c.gatewayPatch(ctx, n, func(inv *cachev1alpha1.DappInventory) error {
-				want := autoStatus(inv.Spec.Entries, inv.Status.Entries)
-				if slices.Equal(want, inv.Status.Entries) {
-					return errNoChange
-				}
-				inv.Status.Entries = want
-				return nil
-			})
-		}
+			inv.Status.Entries = want
+			return nil
+		}))
 	}
 }
 
