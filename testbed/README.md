@@ -17,6 +17,8 @@ individually or via `deploy-all.sh`.
 | 5 | `05-install-non-rt-ric.sh` | Minimal Non-RT RIC: Policy Management Service only (see below) |
 | 6 | `06-deploy-sample-dapp.sh` | Sample `DappManifest` CR, exercising the full LCM path |
 
+Optional env vars: `ORCA_SOURCE=local` makes `04-install-orca.sh` build the image from this checkout, load it into Kind and install `charts/orca` (default `chart` uses the published OCI chart); `ORCA_GATEWAY_IMAGE` overrides the Gateway image in local mode (default `registry.k8s.io/pause:3.10`); `FLUX_COMPONENTS` (e.g. `source-controller,helm-controller`) limits what `03-install-fluxcd.sh` installs (default: all). Neither script changes the current kubectl context.
+
 Run everything: `./deploy-all.sh`. Tear down: `./teardown.sh` (add `--clean`
 to also wipe the cached `it/dep`/chart downloads in `.build/`).
 

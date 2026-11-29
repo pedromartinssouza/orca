@@ -72,6 +72,8 @@ make test      # unit + envtest suite
 make test-e2e  # spins up its own Kind cluster
 ```
 
+For the interactive e2e console and lifecycle scenarios, see [`hack/console/README.md`](hack/console/README.md).
+
 `make help` lists every other target.
 
 ## Testbed: full environment setup

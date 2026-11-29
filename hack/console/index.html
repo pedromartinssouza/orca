@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORCA e2e console</title>
+<style>
+  :root {
+    --bg:#f3f5f8; --fg:#1b1f24; --card:#fff; --line:#d5d9e0; --soft:#f6f8fa; --muted:#59636e;
+    --ok:#1a7f37; --ok-bg:#dafbe1; --bad:#cf222e; --bad-bg:#ffebe9; --warn:#8a5a00; --warn-bg:#fff4d1; --warn-line:#e3b341;
+    --na:#8a93a0; --accent:#0969da; --accent-fg:#fff; --shadow:0 1px 2px rgba(20,30,50,.08), 0 2px 6px rgba(20,30,50,.06);
+    --s1:8px; --s2:16px; --s3:24px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0f1318; --fg:#e4e7ec; --card:#181d24; --line:#333b47; --soft:#1f252e; --muted:#9aa4b2;
+      --ok:#3fb950; --ok-bg:#12261a; --bad:#ff7b72; --bad-bg:#2d1618; --warn:#e3b341; --warn-bg:#2b2410; --warn-line:#6b5314;
+      --na:#7d8590; --accent:#4493f8; --accent-fg:#0b1220; --shadow:0 1px 2px rgba(0,0,0,.4);
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s1) var(--s2); padding:var(--s1) var(--s2); background:var(--card); border-bottom:1px solid var(--line); box-shadow:var(--shadow); position:sticky; top:0; z-index:5; }
+  header h1 { margin:0; font-size:16px; }
+  .ctx { font-family:ui-monospace, monospace; font-size:12px; background:var(--soft); border:1px solid var(--line); border-radius:12px; padding:2px var(--s1); color:var(--muted); }
+  .live { margin-left:auto; display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--ok); box-shadow:0 0 0 3px var(--ok-bg); }
+  .live.stale { color:var(--warn); } .live.stale .dot { background:var(--warn-line); box-shadow:0 0 0 3px var(--warn-bg); }
+  #err { display:none; background:var(--bad); color:#fff; padding:var(--s1) var(--s2); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--s2); padding:var(--s2); align-items:start; max-width:1600px; margin:0 auto; }
+  .wide { grid-column:1 / -1; }
+  @media (max-width: 1000px) { main { grid-template-columns:1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:var(--s2); min-width:0; box-shadow:var(--shadow); }
+  h2 { margin:0 0 var(--s1); font-size:16px; display:flex; align-items:center; gap:var(--s1); }
+  h3 { margin:var(--s1) 0 4px; font-size:13px; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; background:var(--card); box-shadow:var(--shadow); }
+  .card:last-child { margin-bottom:0; }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s1); }
+  .row .grow { flex:1; }
+  .title { font-size:15px; font-weight:600; }
+  .pill { display:inline-flex; align-items:center; gap:4px; padding:1px 10px; border-radius:12px; font-size:12px; font-weight:600; background:var(--soft); color:var(--muted); border:1px solid var(--line); }
+  .pill.ok { background:var(--ok-bg); color:var(--ok); border-color:transparent; }
+  .pill.warn { background:var(--warn-bg); color:var(--warn); border-color:var(--warn-line); }
+  .pill.bad { background:var(--bad-bg); color:var(--bad); border-color:transparent; }
+  .callout { border-radius:8px; padding:var(--s1) 12px; margin:var(--s1) 0; font-size:13px; border:1px solid; }
+  .callout.bad { background:var(--bad-bg); color:var(--bad); border-color:var(--bad); }
+  .callout.warn { background:var(--warn-bg); color:var(--warn); border-color:var(--warn-line); font-weight:600; }
+  .callout.hint { background:var(--soft); color:var(--muted); border-color:var(--line); }
+  /* stepper */
+  .steps { list-style:none; display:flex; margin:12px 0; padding:0; }
+  .step { flex:1; min-width:0; text-align:center; position:relative; font-size:12px; cursor:help; }
+  .step::before { content:""; position:absolute; top:11px; left:-50%; width:100%; height:2px; background:var(--line); z-index:0; }
+  .step:first-child::before { display:none; }
+  .step.done::before { background:var(--ok); }
+  .ico { position:relative; z-index:1; width:24px; height:24px; border-radius:50%; margin:0 auto 4px; display:flex; align-items:center; justify-content:center; background:var(--card); border:2px solid var(--na); color:var(--na); }
+  .step.done .ico { background:var(--ok); border-color:var(--ok); color:#fff; }
+  .step.failed .ico { background:var(--bad); border-color:var(--bad); color:#fff; }
+  .step.current .ico { border-color:var(--accent); color:var(--accent); }
+  .step .lbl { font-weight:600; overflow-wrap:anywhere; }
+  .step.pending .lbl { color:var(--muted); font-weight:500; }
+  .step .why { color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+  .step.failed .why { color:var(--bad); }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:4px var(--s2); margin:var(--s1) 0; font-size:13px; }
+  dt { color:var(--muted); } dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  th, td { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; background:var(--soft); }
+  tr.orphan td { background:var(--warn-bg); }
+  .tablewrap { overflow-x:auto; }
+  .mono { font-family:ui-monospace, monospace; font-size:12px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); } .muted { color:var(--muted); }
+  /* buttons */
+  button { font:inherit; font-size:13px; padding:4px 12px; border-radius:6px; border:1px solid var(--line); background:var(--soft); color:var(--fg); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--na); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); font-weight:600; }
+  button.danger { background:transparent; border-color:var(--bad); color:var(--bad); }
+  button.danger:hover:not(:disabled) { background:var(--bad-bg); }
+  button.small { font-size:12px; padding:1px 8px; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* switch */
+  .switch { display:inline-flex; align-items:center; gap:var(--s1); cursor:pointer; font-weight:600; }
+  .switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .switch .track { width:36px; height:20px; border-radius:10px; background:var(--na); position:relative; transition:background .15s; flex:none; }
+  .switch .track::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:left .15s; }
+  .switch input:checked + .track { background:var(--ok); }
+  .switch input:checked + .track::after { left:18px; }
+  .switch input:focus-visible + .track { outline:2px solid var(--accent); outline-offset:2px; }
+  /* form */
+  form#create { display:flex; flex-wrap:wrap; gap:var(--s1) var(--s2); align-items:flex-end; margin-bottom:var(--s2); padding-bottom:var(--s2); border-bottom:1px solid var(--line); }
+  .field { display:flex; flex-direction:column; gap:2px; }
+  .field label { font-size:12px; font-weight:600; }
+  input[type=text], select { font:inherit; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); min-width:160px; }
+  .hint { font-size:12px; color:var(--muted); }
+  /* events */
+  #events { max-height:360px; overflow-y:auto; }
+  .ev { display:flex; gap:var(--s1); font-size:12px; border-bottom:1px solid var(--line); padding:4px 6px; }
+  .ev .t { flex:none; width:64px; color:var(--muted); }
+  .ev .m { min-width:0; overflow-wrap:anywhere; }
+  .ev.Warning { background:var(--warn-bg); color:var(--warn); }
+  /* scenarios */
+  .scbar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s1) var(--s2); margin-bottom:var(--s1); }
+  .spin { width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:sp 0.8s linear infinite; display:inline-block; vertical-align:middle; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  details.sc { border:1px solid var(--line); border-left-width:4px; border-radius:8px; margin-bottom:var(--s1); background:var(--card); }
+  details.sc.pass { border-left-color:var(--ok); } details.sc.fail { border-left-color:var(--bad); } details.sc.blocked { border-left-color:var(--warn-line); }
+  details.sc summary { cursor:pointer; padding:var(--s1) 12px; display:flex; gap:var(--s1); align-items:center; font-weight:600; }
+  details.sc.fail summary { background:var(--bad-bg); } details.sc.blocked summary { background:var(--warn-bg); }
+  .chk { display:grid; grid-template-columns:20px minmax(120px,1fr) 56px minmax(0,2fr); gap:var(--s1); padding:4px 12px; border-top:1px solid var(--line); font-size:12px; align-items:start; }
+  .chk .d { overflow-wrap:anywhere; color:var(--muted); }
+  @media (max-width:700px) { .chk { grid-template-columns:20px 1fr; } .chk .d { grid-column:2; } }
+  svg { vertical-align:middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ORCA e2e console</h1>
+  <span class="ctx" title="Kubernetes context">kind-orca-e2e</span>
+  <span class="live" id="live"><span class="dot"></span><span id="ts">connecting...</span></span>
+</header>
+<div id="err" role="alert"></div>
+<main>
+  <section><h2>Nodes</h2><div id="nodes"></div></section>
+  <section>
+    <h2>dApps</h2>
+    <form id="create">
+      <div class="field"><label for="name">dApp name</label>
+        <input type="text" id="name" placeholder="e.g. demo-1" required pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
+        <span class="hint">lowercase letters, digits, '-'</span></div>
+      <div class="field"><label for="node">Node</label><select id="node"></select></div>
+      <button class="primary" id="createbtn">Create dApp</button>
+    </form>
+    <div id="dapps"></div>
+  </section>
+  <section class="wide"><h2>Events</h2><div id="events"></div></section>
+  <section class="wide">
+    <h2>Scenarios</h2>
+    <div class="scbar"><button class="primary" id="runsc">Run all</button><span id="scsum" class="muted"></span></div>
+    <div id="scenarios"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ENC = encodeURIComponent;
+let errTimer = 0, staleSince = "", scRunning = false;   // scRunning locks the Gateway controls
+const openKeys = new Set();   // keys of <details> the user opened; survives re-renders
+const lastHTML = {};
+
+function setHTML(id, html) {   // skip DOM churn when nothing changed
+  if (lastHTML[id] === html) return;
+  lastHTML[id] = html; $(id).innerHTML = html;
+}
+
+function showErr(msg) {
+  const e = $("err");
+  e.textContent = msg; e.style.display = "block";
+  clearTimeout(errTimer);
+  errTimer = setTimeout(() => { e.style.display = "none"; }, 8000);
+}
+
+async function api(method, path, body) {
+  try {
+    const r = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  } catch (e) { showErr(method + " " + path + ": " + e.message); return null; }
+}
+
+// Event delegation: buttons carry data-act and data-args, so re-rendering never loses handlers.
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  ev.preventDefault();   // buttons inside <summary> must not toggle the details
+  const a = JSON.parse(b.dataset.args);
+  if (b.dataset.act === "gw") await api("POST", `/api/gateway/${ENC(a.node)}/${a.action}`, { dappId: a.id });
+  if (b.dataset.act === "run") await api("POST", "/api/scenarios/run", { only: [a.name] });
+  if (b.dataset.act === "update") await api("POST", `/api/dapps/${ENC(a.name)}/update`);
+  if (b.dataset.act === "delete" && confirm("Delete " + a.name + "?")) await api("DELETE", `/api/dapps/${ENC(a.name)}`);
+  refresh();
+});
+document.addEventListener("change", async ev => {
+  const t = ev.target;
+  if (t.dataset.auto) { await api("POST", `/api/gateway/${ENC(t.dataset.auto)}/auto`, { on: t.checked }); refresh(); }
+});
+document.addEventListener("toggle", ev => {   // toggle does not bubble, so capture
+  const d = ev.target;
+  if (d.dataset && d.dataset.key) { if (d.open) openKeys.add(d.dataset.key); else openKeys.delete(d.dataset.key); }
+}, true);
+$("create").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const b = $("createbtn"); b.disabled = true;
+  try {
+    if (await api("POST", "/api/dapps", { name: $("name").value, node: $("node").value })) $("name").value = "";
+  } finally { b.disabled = false; }
+  refresh();
+});
+
+const arg = o => esc(JSON.stringify(o));
+const btn = (label, act, o, cls, off) => `<button class="${cls || ""}" data-act="${act}" data-args="${arg(o)}"${off ? " disabled" : ""}>${esc(label)}</button>`;
+const SVG = {
+  check: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
+  cross: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  dot: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="3"/></svg>',
+  warn: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.5"/></svg>',
+};
+const STEPS = ["GatewayReady", "Installed", "Registered", "Advertised", "Ready"];
+
+function stepper(d) {
+  const conds = d.status?.conditions || [];
+  const cur = STEPS.findIndex(t => (conds.find(x => x.type === t) || {}).status !== "True");
+  return `<ol class="steps">${STEPS.map((t, i) => {
+    const c = conds.find(x => x.type === t);
+    const cls = !c || c.status === "Unknown" ? "pending" : c.status === "True" ? "done" : c.status === "False" && /Fail/.test(c.reason || "") ? "failed" : "pending";
+    const tip = c ? `${c.reason || ""}: ${c.message || ""}` : "condition not set";
+    const icon = cls === "done" ? SVG.check : cls === "failed" ? SVG.cross : SVG.dot;
+    return `<li class="step ${cls}${i === cur ? " current" : ""}" title="${esc(t + " = " + (c ? c.status : "not set") + ". " + tip)}">
+      <div class="ico">${icon}</div><div class="lbl">${esc(t)}</div>
+      ${i === cur && c && c.reason ? `<div class="why">${esc(c.reason)}</div>` : ""}</li>`;
+  }).join("")}</ol>`;
+}
+
+function renderNodes(s) {
+  const nodes = [...new Set([...(s.Nodes || []), ...(s.Inventories || []).map(i => i.metadata.name)])];
+  setHTML("nodes", nodes.map(n => {
+    const inv = (s.Inventories || []).find(i => i.metadata.name === n);
+    const gw = (s.Pods || []).filter(p => p.metadata.namespace === "orca-system" && p.spec.nodeName === n);
+    const dep = (s.Gateways || []).find(d => d.metadata.name === "orca-gateway-" + n || d.spec.template.spec.nodeName === n);
+    const phase = gw.length ? gw.map(p => p.status.phase).join(",") : "";
+    const pill = gw.length && gw.every(p => p.status.phase === "Running")
+      ? `<span class="pill ok">Gateway: Running${gw.length > 1 ? " (" + gw.length + " pods)" : ""}</span>`
+      : phase ? `<span class="pill warn">Gateway: ${esc(phase)}</span>`
+      : dep ? `<span class="pill warn">Gateway: Pending (no pod)</span>` : `<span class="pill">Gateway: none</span>`;
+    const spec = inv?.spec?.entries || [], st = inv?.status?.entries || [];
+    const ids = [...new Set([...spec.map(e => e.dappId), ...st.map(e => e.dappId)])];
+    const err = (s.AutoErrors || {})[n];
+    const rows = ids.map(id => {
+      const e = spec.find(x => x.dappId === id), x = st.find(y => y.dappId === id);
+      const orphan = !e;
+      return `<tr class="${orphan ? "orphan" : ""}">
+        <td>${esc(e?.dapp?.name ?? "(orphan)")}${orphan ? ` <span class="pill warn" title="Only in status: being withdrawn">withdrawing</span>` : ""}</td>
+        <td>${esc(id)}</td>
+        <td title="spec / status">${esc(e ? e.generation : "-")} / ${esc(x ? x.generation : "-")}</td>
+        <td class="${x?.registered ? "ok" : "muted"}">${x?.registered ? "yes" : "no"}</td>
+        <td class="${x?.advertised ? "ok" : "muted"}">${x?.advertised ? "yes" : "no"}</td>
+        <td>${["register", "advertise", "withdraw"].map(a =>
+          btn(a[0].toUpperCase() + a.slice(1), "gw", { node: n, id, action: a }, "small", scRunning)).join("")}</td></tr>`;
+    }).join("");
+    return `<div class="card">
+      <div class="row"><span class="title">${esc(n)}</span>${pill}
+        <label class="switch grow" style="justify-content:flex-end"><input type="checkbox" data-auto="${esc(n)}" ${s.Auto?.[n] ? "checked" : ""} ${scRunning ? "disabled" : ""}><span class="track"></span>Auto</label></div>
+      <div class="hint">Auto: the simulated Gateway registers, advertises and withdraws by itself</div>
+      ${err ? `<div class="callout bad">Auto error: ${esc(err)}</div>` : ""}
+      <div class="tablewrap" style="margin-top:8px"><table>
+        <tr><th>dApp</th><th>ID</th><th title="spec / status">Generation</th><th>Registered</th><th>Advertised</th><th>Actions</th></tr>
+        ${rows || `<tr><td colspan="6" class="muted">No inventory entries.</td></tr>`}
+      </table></div></div>`;
+  }).join("") || '<span class="muted">No nodes.</span>');
+  const sel = $("node"), cur = sel.value;
+  const names = (s.Nodes || []);
+  if (sel.options.length !== names.length || names.some((x, i) => sel.options[i].value !== x)) {
+    sel.innerHTML = names.map(x => `<option>${esc(x)}</option>`).join("");
+    if (names.includes(cur)) sel.value = cur;
+  }
+}
+
+function renderDapps(s) {
+  setHTML("dapps", (s.Dapps || []).map(d => {
+    const name = d.metadata.name, node = d.spec.nodeName;
+    const conds = d.status?.conditions || [];
+    const other = conds.filter(c => !STEPS.includes(c.type))
+      .map(c => `<span class="pill ${c.status === "True" ? "ok" : c.status === "False" ? "bad" : ""}" title="${esc(c.reason + ": " + c.message)}">${esc(c.type)}</span>`).join(" ");
+    const ready = conds.find(c => c.type === "Ready");
+    const id = d.status?.dappId, rel = d.spec.helm?.releaseName || name;
+    const inv = (s.Inventories || []).find(i => i.metadata.name === node);
+    const entry = (inv?.spec?.entries || []).find(e => e.dappId === id);
+    const ref = d.status?.helmReleaseRef || "";
+    const hr = (s.HelmReleases || []).find(h => ref ? ref === h.metadata.namespace + "/" + h.metadata.name : h.metadata.name === name);
+    const secName = hr?.spec?.values?.orca?.e3TokenSecret;
+    const secs = (s.Secrets || []).filter(x => x.Name === secName);
+    const secTxt = secs.length ? secs.map(x => {
+      return `<span class="mono">${esc(x.Name)}</span> ` + (!entry
+        ? `<span class="muted">no inventory entry</span>`
+        : entry.tokenHash === x.TokenHash
+        ? `<span class="ok">${SVG.check} hash matches inventory</span>`
+        : `<span class="warn">${SVG.warn} hash differs from inventory</span>`);
+    }).join("<br>") : '<span class="muted">none</span>';
+    const hrc = (hr?.status?.conditions || []).find(c => c.type === "Ready");
+    const pods = (s.Pods || []).filter(p => p.metadata.namespace === "e2e-dapps" && p.metadata.name.startsWith(rel + "-") && /^[a-z0-9]+-[a-z0-9]+$/.test(p.metadata.name.slice(rel.length + 1)));
+    const delBanner = d.metadata.deletionTimestamp
+      ? `<div class="callout warn">${SVG.warn} Deleting${ready?.reason === "WaitingForWithdraw" ? `: waiting for the Gateway to withdraw (click Withdraw on node ${esc(node)})` : ""}</div>` : "";
+    return `<div class="card">
+      <div class="row"><span class="title">${esc(name)}</span><span class="muted">on ${esc(node)}, generation ${esc(d.metadata.generation)}</span>
+        <span class="grow" style="text-align:right">${btn("Update", "update", { name }, "small")} ${btn("Delete", "delete", { name }, "small danger")}</span></div>
+      ${delBanner}${stepper(d)}${other ? `<div>${other}</div>` : ""}
+      <dl>
+        <dt>Node</dt><dd>${esc(node)}</dd>
+        <dt>dApp ID</dt><dd>${esc(id ?? "-")}</dd>
+        <dt>Token Secret</dt><dd>${secTxt}</dd>
+        <dt>HelmRelease</dt><dd>${hr ? `${esc(hr.metadata.name)} <span class="pill ${hrc?.status === "True" ? "ok" : hrc?.status === "False" ? "bad" : ""}" title="${esc(hrc ? hrc.reason + ": " + hrc.message : "")}">${hrc ? "Ready " + esc(hrc.status) : "no Ready condition"}</span>` : '<span class="muted">none</span>'}</dd>
+        <dt>Pod</dt><dd>${pods.map(p => `<span class="mono">${esc(p.metadata.name)}</span> ${esc(p.status.phase)} on ${esc(p.spec.nodeName || "unscheduled")}`).join("<br>") || '<span class="muted">none</span>'}</dd>
+      </dl></div>`;
+  }).join("") || '<span class="muted">No dApps.</span>');
+}
+
+function ago(iso) {
+  const t = Date.parse(iso);
+  if (!t) return "";
+  const d = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return d < 60 ? d + "s ago" : d < 3600 ? Math.floor(d / 60) + "m ago" : d < 86400 ? Math.floor(d / 3600) + "h ago" : Math.floor(d / 86400) + "d ago";
+}
+function renderEvents(s) {
+  const t = e => e.lastTimestamp || e.eventTime || e.metadata.creationTimestamp || "";
+  const box = $("events"), top = box.scrollTop;
+  setHTML("events", [...(s.Events || [])].reverse().map(e =>
+    `<div class="ev ${esc(e.type)}"><span class="t" title="${esc(t(e))}">${esc(ago(t(e)))}</span>
+     <span class="m"><b>${esc(e.involvedObject?.kind)}/${esc(e.involvedObject?.name)}</b> ${esc(e.reason)}: ${esc(e.message)}
+     <span class="muted">(${esc(e.metadata.namespace)})</span></span></div>`).join("") || '<span class="muted">No events.</span>');
+  box.scrollTop = top;
+}
+
+$("runsc").addEventListener("click", async () => { await api("POST", "/api/scenarios/run"); refreshScenarios(); });
+const rank = { pass: 0, "expected-blocked": 1, fail: 2 };
+const scIcon = { pass: `<span class="ok">${SVG.check}</span>`, fail: `<span class="bad">${SVG.cross}</span>`, "expected-blocked": `<span class="warn">${SVG.warn}</span>` };
+const scName = { pass: "pass", fail: "fail", "expected-blocked": "blocked" };
+async function refreshScenarios() {
+  const r = await api("GET", "/api/scenarios");
+  if (!r) return;
+  scRunning = r.Running;
+  $("runsc").disabled = r.Running;
+  const res = r.Results || [];
+  const n = k => res.filter(x => x.Status === k).length;
+  $("scsum").innerHTML = (r.Running ? '<span class="spin"></span> running... ' : "") +
+    `<b class="ok">${esc(n("pass"))} pass</b>, <b class="bad">${esc(n("fail"))} fail</b>, <b class="warn">${esc(n("expected-blocked"))} blocked</b>`;
+  const groups = [];
+  res.forEach(x => {
+    let g = groups.find(y => y.name === x.Scenario);
+    if (!g) groups.push(g = { name: x.Scenario, items: [] });
+    g.items.push(x);
+  });
+  const run = name => btn("Run", "run", { name }, "small", r.Running);
+  const rows = (r.Scenarios || []).map(sc => {
+    const g = groups.find(y => y.name === sc.Name);
+    if (!g) return `<div class="card row"><b>${esc(sc.Name)}</b><span class="muted grow">${esc(sc.Description)}</span>${run(sc.Name)}</div>`;
+    const worst = g.items.reduce((a, x) => (rank[x.Status] ?? 0) > (rank[a] ?? 0) ? x.Status : a, "pass");
+    const key = "sc:" + g.name;
+    return `<details class="sc ${scName[worst] || "pass"}" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}>
+      <summary>${scIcon[worst] || ""} ${esc(g.name)} <span class="muted" style="font-weight:400">(${esc(g.items.length)} checks) ${esc(sc.Description)}</span> <span style="margin-left:auto">${run(sc.Name)}</span></summary>
+      ${g.items.map(x => `<div class="chk"><span>${scIcon[x.Status] || ""}</span>
+        <span>${esc(x.Check)}${x.Status === "expected-blocked" ? ' <span class="pill warn">expected: blocked</span>' : ""}</span>
+        <span class="muted">${esc((x.Elapsed / 1e9).toFixed(1))}s</span><span class="d">${esc(x.Detail)}</span></div>`).join("")}
+    </details>`;
+  }).join("");
+  setHTML("scenarios", (r.Error ? `<div class="callout bad">${esc(r.Error)}</div>` : "") +
+    (r.Running ? '<div class="callout hint">A run is in progress: Gateway controls are locked.</div>' : "") + rows);
+}
+
+async function refresh() {
+  refreshScenarios();
+  const s = await api("GET", "/api/state");
+  const live = $("live");
+  if (!s) {
+    if (!staleSince) staleSince = new Date().toLocaleTimeString();
+    $("ts").textContent = "stale since " + staleSince;
+    live.classList.add("stale");
+    return;
+  }
+  staleSince = "";
+  live.classList.remove("stale");
+  renderNodes(s); renderDapps(s); renderEvents(s);
+  $("ts").textContent = "live, updated " + new Date().toLocaleTimeString();
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
