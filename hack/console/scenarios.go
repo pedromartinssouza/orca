@@ -136,6 +136,16 @@ func (t *T) podRunning(name, node string) condFn {
 	}
 }
 
+// podNamed holds when the pod with exactly that name is Running on node.
+func (t *T) podNamed(name, node string) condFn {
+	return func(ctx context.Context) (bool, string, error) {
+		var p corev1.Pod
+		err := t.c.Admin.Get(ctx, types.NamespacedName{Namespace: dappTargetNS, Name: name}, &p)
+		return err == nil && p.Spec.NodeName == node && p.Status.Phase == corev1.PodRunning &&
+			p.DeletionTimestamp == nil, fmt.Sprintf("pod %s phase %s", name, p.Status.Phase), err
+	}
+}
+
 // gatewayUp holds when the Gateway Deployment for node is available and its pod runs on node.
 func (t *T) gatewayUp(node string) condFn {
 	return func(ctx context.Context) (bool, string, error) {
@@ -145,7 +155,8 @@ func (t *T) gatewayUp(node string) condFn {
 			return false, "", err
 		}
 		pods, err := t.podsOn(ctx, gatewayNS, func(p *corev1.Pod) bool {
-			return p.Labels["app.kubernetes.io/name"] == "orca-gateway" && p.Spec.NodeName == node
+			return p.Labels["app.kubernetes.io/name"] == "orca-gateway" && p.Spec.NodeName == node &&
+				strings.HasPrefix(p.Name, "orca-gateway-"+node+"-")
 		})
 		detail := fmt.Sprintf("available=%d pods on %s: %v", d.Status.AvailableReplicas, node, pods)
 		return d.Status.AvailableReplicas >= 1 && len(pods) > 0, detail, err
@@ -284,7 +295,7 @@ func scenarioCreate(_ context.Context, t *T) {
 	t.Dapp("s1-a", w1)
 	t.Check("Gateway Deployment available, pod on "+w1, checkTimeout, t.gatewayUp(w1))
 	t.Check("GatewayReady=True", checkTimeout, t.condIs("s1-a", "GatewayReady", metav1.ConditionTrue, ""))
-	var hash string
+	var hash, matched string
 	t.Check("inventory entry has ID in 1..100", checkTimeout,
 		t.entryIs("s1-a", w1, func(e cachev1alpha1.DappInventoryEntry) (bool, string) {
 			hash = e.TokenHash
@@ -296,6 +307,7 @@ func scenarioCreate(_ context.Context, t *T) {
 		for _, s := range secs {
 			h := sha256.Sum256(s.Data["token"])
 			if hex.EncodeToString(h[:]) == hash {
+				matched = s.Name
 				return true, "Secret " + s.Name, err
 			}
 		}
@@ -304,13 +316,7 @@ func scenarioCreate(_ context.Context, t *T) {
 	t.Check("HelmRelease orca.e3TokenSecret names that Secret", checkTimeout,
 		func(ctx context.Context) (bool, string, error) {
 			name, err := t.hrSecret(ctx, "s1-a")
-			secs, _ := t.secrets(ctx, "s1-a")
-			for _, s := range secs {
-				if s.Name == name {
-					return true, name, err
-				}
-			}
-			return false, "value " + name, err
+			return name != "" && name == matched, fmt.Sprintf("value %s, Secret %s", name, matched), err
 		})
 	t.Check("HelmRelease Ready", checkTimeout, func(ctx context.Context) (bool, string, error) {
 		hr, err := t.helmRelease(ctx, "s1-a")
@@ -362,6 +368,16 @@ func scenarioDelete(_ context.Context, t *T) {
 	t.Dapp("s3-a", w1)
 	id := t.entryID("s3-a", w1)
 	t.makeReady("s3-a")
+	var pod string
+	t.Check("record dApp pod", checkTimeout, func(ctx context.Context) (bool, string, error) {
+		pods, err := t.podsOn(ctx, dappTargetNS, func(p *corev1.Pod) bool {
+			return strings.HasPrefix(p.Name, "s3-a-") && p.Status.Phase == corev1.PodRunning
+		})
+		if len(pods) > 0 {
+			pod = pods[0]
+		}
+		return pod != "", "pod " + pod, err
+	})
 	t.delete("s3-a")
 	t.Check("spec entry gone", checkTimeout, func(ctx context.Context) (bool, string, error) {
 		_, err := t.entry(ctx, "s3-a", w1)
@@ -369,7 +385,7 @@ func scenarioDelete(_ context.Context, t *T) {
 	})
 	t.Check("Ready=False, reason WaitingForWithdraw", checkTimeout,
 		t.condIs("s3-a", "Ready", metav1.ConditionFalse, "WaitingForWithdraw"))
-	t.Hold("dApp pod still Running for 10 s", holdDelete, statusPass, t.podRunning("s3-a", w1))
+	t.Hold("dApp pod still Running for 10 s", holdDelete, statusPass, t.podNamed(pod, w1))
 	t.gwID("s3-a", w1, id, Withdraw)
 	t.Check("DappManifest gone", checkTimeout, t.dappGone("s3-a"))
 	t.Check("no token Secret left", checkTimeout, func(ctx context.Context) (bool, string, error) {
@@ -399,7 +415,7 @@ func scenarioTwoDapps(_ context.Context, t *T) {
 			client.MatchingLabels{"app.kubernetes.io/name": "orca-gateway"})
 		n := 0
 		for _, d := range l.Items {
-			if d.Name == "orca-gateway-"+w1 {
+			if d.Spec.Template.Spec.NodeName == w1 {
 				n++
 			}
 		}
@@ -408,11 +424,12 @@ func scenarioTwoDapps(_ context.Context, t *T) {
 	t.delete("s4-a")
 	t.gwID("s4-a", w1, ida, Withdraw)
 	t.Check("s4-a gone", checkTimeout, t.dappGone("s4-a"))
-	t.Check("s4-b still Ready=True", actTimeout, t.condIs("s4-b", "Ready", metav1.ConditionTrue, ""))
-	t.Check("Gateway Deployment still present", actTimeout, func(ctx context.Context) (bool, string, error) {
-		ok, d, err := t.gatewayGone(w1)(ctx)
-		return !ok, d, err
-	})
+	t.Hold("s4-b still Ready=True for 10 s", holdDelete, statusPass, t.condIs("s4-b", "Ready", metav1.ConditionTrue, ""))
+	t.Hold("Gateway Deployment still present for 10 s", holdDelete, statusPass,
+		func(ctx context.Context) (bool, string, error) {
+			ok, d, err := t.gatewayGone(w1)(ctx)
+			return !ok, d, err
+		})
 }
 
 func scenarioRotate(_ context.Context, t *T) {

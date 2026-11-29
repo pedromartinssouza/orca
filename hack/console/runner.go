@@ -55,6 +55,7 @@ type T struct {
 	report   func(CheckResult)
 	cleanups []func(ctx context.Context)
 	nodes    map[string]bool
+	dirty    bool // a cleanup step failed
 }
 
 func (t *T) record(check, status, detail string, since time.Time) {
@@ -147,6 +148,7 @@ func (t *T) runCleanups() {
 
 // cleanupFail records a failed cleanup step (not a check, so it never aborts).
 func (t *T) cleanupFail(what, detail string) {
+	t.dirty = true
 	t.record("cleanup "+what, statusFail, detail, time.Now())
 }
 
@@ -234,7 +236,18 @@ func (c *Console) run(ctx context.Context, only []string, report func(CheckResul
 		if len(only) > 0 && !slices.Contains(only, s.Name) {
 			continue
 		}
-		(&T{c: c, ctx: ctx, scenario: s.Name, report: rep, nodes: map[string]bool{}}).runScenario(s)
+		if ctx.Err() != nil {
+			break
+		}
+		t := &T{c: c, ctx: ctx, scenario: s.Name, report: rep, nodes: map[string]bool{}}
+		t.runScenario(s)
+		if t.dirty {
+			if err := c.precheck(context.WithoutCancel(ctx)); err != nil {
+				t.record("run aborted", statusFail,
+					"cluster not clean after "+s.Name+" cleanup: "+err.Error(), time.Now())
+				break
+			}
+		}
 	}
 	return nil
 }

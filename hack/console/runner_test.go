@@ -4,8 +4,13 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	cachev1alpha1 "github.com/pedromartinssouza/orca/api/v1alpha1"
 )
 
 func TestRunCleansUpAfterFailure(t *testing.T) {
@@ -48,5 +53,33 @@ func TestRunScenariosRejectsConcurrentRun(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunAbortsWhenCleanupLeavesDirtyCluster(t *testing.T) {
+	c := newTestConsole(t)
+	ran2 := false
+	c.Scenarios = []Scenario{
+		{Name: "one", Run: func(_ context.Context, st *T) {
+			st.Cleanup(func(ctx context.Context) {
+				inv := &cachev1alpha1.DappInventory{ObjectMeta: metav1.ObjectMeta{Name: "leftover"}}
+				if err := c.Admin.Create(ctx, inv); err != nil {
+					t.Error(err)
+				}
+				st.cleanupFail("leftover", "stuck")
+			})
+		}},
+		{Name: "two", Run: func(context.Context, *T) { ran2 = true }},
+	}
+	var got []CheckResult
+	if err := c.RunScenarios(context.Background(), nil, func(r CheckResult) { got = append(got, r) }); err != nil {
+		t.Fatal(err)
+	}
+	if ran2 {
+		t.Fatal("second scenario ran on a dirty cluster")
+	}
+	last := got[len(got)-1]
+	if last.Check != "run aborted" || last.Status != statusFail || !strings.Contains(last.Detail, "not clean after one") {
+		t.Fatalf("results: %+v", got)
 	}
 }
