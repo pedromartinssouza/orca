@@ -70,7 +70,7 @@ hack/console/
 - Kind cluster `orca-e2e`: 1 control plane + 2 workers (scenario 6 needs two nodes).
 - Flux: `flux install --components=source-controller,helm-controller` (same as the sandbox).
 - ORCA: `docker build`, `kind load docker-image`, `helm install orca charts/orca -n orca-system` with the local image tag and `gateway.image=registry.k8s.io/pause:3.10`.
-- `cluster-up.sh` is idempotent, `cluster-down.sh` deletes the cluster. `testbed/` is not reused: it targets `kind-multi-node-cluster` with a 4-node tainted topology.
+- `cluster-up.sh` is idempotent, `cluster-down.sh` deletes the cluster. `cluster-up.sh` creates its own 3-node Kind cluster (testbed's `01` builds a 4-node tainted topology) but reuses `testbed/03-install-fluxcd.sh` and `testbed/04-install-orca.sh` with `CLUSTER_NAME=orca-e2e`. `04` gains `ORCA_SOURCE=local` to install from the local tree instead of the published chart (Helena, 2026-11-29), so the ocudu-sandbox bootstrap can reuse it later.
 - The Gateway Deployment has no readiness probe, so the `pause` image becomes Ready and `GatewayReady` can turn True.
 
 ### Server
