@@ -38,6 +38,12 @@ type Console struct {
 	mu      sync.Mutex
 	auto    map[string]bool
 	autoErr map[string]string // last runAuto error per node, cleared on success
+
+	Scenarios []Scenario // run by RunScenarios
+
+	running bool
+	results []CheckResult
+	runErr  string
 }
 
 // GatewayAction is one simulated Gateway step on a dApp ID.

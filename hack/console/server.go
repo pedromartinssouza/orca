@@ -129,5 +129,15 @@ func (c *Console) Handler() http.Handler {
 		}
 		reply(w, http.StatusOK, c.GatewayDo(r.Context(), r.PathValue("node"), b.DappID, a))
 	})
+	mux.HandleFunc("POST /api/scenarios/run", func(w http.ResponseWriter, _ *http.Request) {
+		if err := c.startRun(); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{})
+	})
+	mux.HandleFunc("GET /api/scenarios", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, c.scenarioState())
+	})
 	return mux
 }

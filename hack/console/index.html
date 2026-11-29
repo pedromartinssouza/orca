@@ -48,7 +48,8 @@
   </section>
   <section>
     <h2>Events</h2><div id="events"></div>
-    <h2 style="margin-top:14px">Scenarios</h2><div id="scenarios" class="muted">Not available yet.</div>
+    <h2 style="margin-top:14px">Scenarios</h2><button id="runsc">Run scenarios</button> <span id="scstate" class="muted"></span>
+    <div id="scenarios"></div>
   </section>
 </main>
 <script>
@@ -167,7 +168,20 @@ function renderEvents(s) {
      ${esc(e.involvedObject?.kind)}/${esc(e.involvedObject?.name)} ${esc(e.reason)}: ${esc(e.message)}</div>`).join("") || '<span class="muted">No events.</span>';
 }
 
+$("runsc").addEventListener("click", async () => { await api("POST", "/api/scenarios/run"); refreshScenarios(); });
+const scColor = { pass: "ok", fail: "warn", "expected-blocked": "muted" };
+async function refreshScenarios() {
+  const r = await api("GET", "/api/scenarios");
+  if (!r) return;
+  $("runsc").disabled = r.Running;
+  $("scstate").textContent = r.Running ? "running..." : "";
+  $("scenarios").innerHTML = (r.Error ? `<div class="warn">${esc(r.Error)}</div>` : "") +
+    (r.Results || []).map(x => `<div class="ev ${scColor[x.Status]}"><b>${esc(x.Status.toUpperCase())}</b> ${esc(x.Scenario)} / ${esc(x.Check)}
+      <span class="muted">(${(x.Elapsed / 1e9).toFixed(1)}s)</span> ${esc(x.Detail)}</div>`).join("");
+}
+
 async function refresh() {
+  refreshScenarios();
   const s = await api("GET", "/api/state");
   if (!s) {
     if (!staleSince) staleSince = new Date().toLocaleTimeString();

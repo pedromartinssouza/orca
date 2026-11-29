@@ -27,9 +27,8 @@ import (
 )
 
 const (
-	e2eContext     = "kind-orca-e2e"
-	gatewayUser    = "system:serviceaccount:orca-system:orca-gateway"
-	exitUsageError = 2
+	e2eContext  = "kind-orca-e2e"
+	gatewayUser = "system:serviceaccount:orca-system:orca-gateway"
 )
 
 func requireContext(current string) error {
@@ -55,14 +54,9 @@ func main() {
 
 	if err := run(*addr, *runScenarios); err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
-		if errors.Is(err, errNotImplemented) {
-			os.Exit(exitUsageError)
-		}
 		os.Exit(1)
 	}
 }
-
-var errNotImplemented = errors.New("not implemented yet")
 
 func run(addr string, runScenarios bool) error {
 	cfg := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
@@ -93,10 +87,10 @@ func run(addr string, runScenarios bool) error {
 	if err != nil {
 		return err
 	}
-	c := &Console{Admin: admin, Gateway: gw, Clientset: cs}
+	c := &Console{Admin: admin, Gateway: gw, Clientset: cs, Scenarios: LifecycleScenarios()}
 
 	if runScenarios {
-		return errNotImplemented // Task 4
+		return runHeadless(c)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -109,6 +103,28 @@ func run(addr string, runScenarios bool) error {
 	fmt.Fprintln(os.Stderr, "console listening on http://"+addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+var statusLabel = map[string]string{statusPass: "PASS", statusFail: "FAIL", statusBlocked: "BLOCKED"}
+
+// runHeadless runs every scenario, prints one line per check and fails if any check failed.
+func runHeadless(c *Console) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	failed := 0
+	err := c.RunScenarios(ctx, nil, func(r CheckResult) {
+		if r.Status == statusFail {
+			failed++
+		}
+		fmt.Printf("%-7s %s / %s  (%s) %s\n", statusLabel[r.Status], r.Scenario, r.Check, r.Elapsed, r.Detail)
+	})
+	if err != nil {
+		return err
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d checks failed", failed)
 	}
 	return nil
 }
