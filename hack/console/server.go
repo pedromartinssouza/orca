@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -96,6 +98,9 @@ func (c *Console) Handler() http.Handler {
 		reply(w, http.StatusOK, c.DeleteDapp(r.Context(), r.PathValue("name")))
 	})
 	mux.HandleFunc("POST /api/gateway/{node}/auto", func(w http.ResponseWriter, r *http.Request) {
+		if c.refuseWhileRunning(w) {
+			return
+		}
 		var b struct{ On bool }
 		if err := validName("node", r.PathValue("node")); err != nil {
 			writeErr(w, err)
@@ -109,6 +114,9 @@ func (c *Console) Handler() http.Handler {
 		reply(w, http.StatusOK, nil)
 	})
 	mux.HandleFunc("POST /api/gateway/{node}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if c.refuseWhileRunning(w) {
+			return
+		}
 		a := GatewayAction(r.PathValue("action"))
 		if a != Register && a != Advertise && a != Withdraw {
 			writeErr(w, badInput("unknown action "+r.PathValue("action")))
@@ -129,8 +137,18 @@ func (c *Console) Handler() http.Handler {
 		}
 		reply(w, http.StatusOK, c.GatewayDo(r.Context(), r.PathValue("node"), b.DappID, a))
 	})
-	mux.HandleFunc("POST /api/scenarios/run", func(w http.ResponseWriter, _ *http.Request) {
-		if err := c.startRun(); err != nil {
+	mux.HandleFunc("POST /api/scenarios/run", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Only []string }
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, badInput("bad JSON body: "+err.Error()))
+			return
+		}
+		if err := c.startRun(b.Only); err != nil {
+			var bi badInput
+			if errors.As(err, &bi) {
+				writeErr(w, err)
+				return
+			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
@@ -139,5 +157,39 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scenarios", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, c.scenarioState())
 	})
-	return mux
+	return guard(mux)
+}
+
+// refuseWhileRunning answers 409 and reports true while a scenario run owns the Gateway.
+func (c *Console) refuseWhileRunning(w http.ResponseWriter) bool {
+	if !c.isRunning() {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "a run is in progress: Gateway controls are locked"})
+	return true
+}
+
+// loopbackHost reports whether h (host or host:port) names this machine's loopback.
+func loopbackHost(h string) bool {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+// guard blocks DNS rebinding (Host must be loopback) and cross-site writes (Sec-Fetch-Site must be
+// same-origin when the browser sends it).
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackHost(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden host " + r.Host})
+			return
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); r.Method != http.MethodGet && site != "" && site != "same-origin" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request refused"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

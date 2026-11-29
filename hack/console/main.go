@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -49,16 +50,52 @@ func newScheme() *runtime.Scheme {
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address")
-	runScenarios := flag.Bool("run-scenarios", false, "run all scenarios headless and exit")
+	runScenarios := flag.Bool("run-scenarios", false, "run scenarios headless (all, or those in -scenario) and exit")
+	only := flag.String("scenario", "", "with -run-scenarios: comma-separated names, run in order (default all)")
+	list := flag.Bool("list-scenarios", false, "print the scenarios and exit")
 	flag.Parse()
 
-	if err := run(*addr, *runScenarios); err != nil {
+	scenarios := LifecycleScenarios()
+	if *list {
+		for _, s := range scenarios {
+			fmt.Printf("%-3s %s\n", s.Name, s.Description)
+		}
+		return
+	}
+	names := splitNames(*only)
+	if _, err := pickScenarios(scenarios, names); err != nil {
+		usage(err)
+	}
+	if len(names) > 0 && !*runScenarios {
+		usage(errors.New("-scenario needs -run-scenarios"))
+	}
+	if !loopbackHost(*addr) {
+		usage(fmt.Errorf("-addr %q is not loopback: the console has no authentication", *addr))
+	}
+
+	if err := run(*addr, *runScenarios, names); err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
 		os.Exit(1)
 	}
 }
 
-func run(addr string, runScenarios bool) error {
+func usage(err error) {
+	fmt.Fprintln(os.Stderr, "console:", err)
+	os.Exit(2)
+}
+
+// splitNames splits a comma-separated list, dropping blanks.
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func run(addr string, runScenarios bool, only []string) error {
 	cfg := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{})
 	raw, err := cfg.RawConfig()
@@ -90,7 +127,7 @@ func run(addr string, runScenarios bool) error {
 	c := &Console{Admin: admin, Gateway: gw, Clientset: cs, Scenarios: LifecycleScenarios()}
 
 	if runScenarios {
-		return runHeadless(c)
+		return runHeadless(c, only)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -110,11 +147,12 @@ func run(addr string, runScenarios bool) error {
 var statusLabel = map[string]string{statusPass: "PASS", statusFail: "FAIL", statusBlocked: "BLOCKED"}
 
 // runHeadless runs every scenario, prints one line per check and fails if any check failed.
-func runHeadless(c *Console) error {
+func runHeadless(c *Console, only []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // restore default handling, so a second Ctrl-C kills the process
 	failed := 0
-	err := c.RunScenarios(ctx, nil, func(r CheckResult) {
+	err := c.RunScenarios(ctx, only, func(r CheckResult) {
 		if r.Status == statusFail {
 			failed++
 		}

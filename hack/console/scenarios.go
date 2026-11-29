@@ -30,17 +30,19 @@ const (
 	holdDead   = 30 * time.Second
 )
 
-var workerNodes = []string{w1, w2}
-
 type condFn = func(ctx context.Context) (bool, string, error)
 
 // LifecycleScenarios are the 8 scenarios of docs/design/dapp-lifecycle.md.
 func LifecycleScenarios() []Scenario {
 	return []Scenario{
-		{"1 create", scenarioCreate}, {"2 gateway confirms", scenarioConfirm},
-		{"3 delete waits for withdraw", scenarioDelete}, {"4 two dApps on one node", scenarioTwoDapps},
-		{"5 update rotates token", scenarioRotate}, {"6 two nodes", scenarioTwoNodes},
-		{"7 no ID reuse", scenarioIDReuse}, {"8 dead Gateway blocks delete", scenarioDeadGateway},
+		{"s1", "create: a DappManifest gets an inventory entry with an ID in 1..100", scenarioCreate},
+		{"s2", "gateway confirms: Register and Advertise, status.dappId matches the inventory ID", scenarioConfirm},
+		{"s3", "delete waits for withdraw: deletion is held until the Gateway withdraws", scenarioDelete},
+		{"s4", "two dApps on one node: distinct IDs", scenarioTwoDapps},
+		{"s5", "update rotates token: new generation and tokenHash, Secret swapped, dappId kept", scenarioRotate},
+		{"s6", "two nodes: a dApp and a Gateway Deployment per worker, each pod on its own node", scenarioTwoNodes},
+		{"s7", "no ID reuse: a live ID is not reused, a freed ID is", scenarioIDReuse},
+		{"s8", "dead Gateway blocks delete: no withdraw, deletion stays blocked (expected BLOCKED)", scenarioDeadGateway},
 	}
 }
 

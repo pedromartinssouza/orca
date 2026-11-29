@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cachev1alpha1 "github.com/pedromartinssouza/orca/api/v1alpha1"
 )
@@ -28,7 +34,9 @@ func newTestConsole(t *testing.T, objs ...*corev1.Secret) *Console {
 
 func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(method, path, strings.NewReader(body)))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = "127.0.0.1:8090"
+	h.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -103,10 +111,94 @@ func TestInputValidation(t *testing.T) {
 }
 
 func TestAutoTickRecordsError(t *testing.T) {
+	cl := interceptor.NewClient(fake.NewClientBuilder().WithScheme(newScheme()).Build(), interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "dappinventories"}, key.Name, errors.New("no"))
+		},
+	})
+	c := &Console{Admin: cl, Gateway: cl}
+	c.SetAuto("n", true)
+	c.autoTick(t.Context())
+	if c.autoErrors()["n"] == "" {
+		t.Fatal("auto error not recorded")
+	}
+}
+
+func TestAutoTickIgnoresMissingInventory(t *testing.T) {
 	c := newTestConsole(t)
 	c.SetAuto("missing", true)
 	c.autoTick(t.Context())
-	if c.autoErrors()["missing"] == "" {
-		t.Fatal("auto error not recorded for missing inventory")
+	if len(c.autoErrors()) != 0 {
+		t.Fatalf("NotFound recorded: %v", c.autoErrors())
+	}
+}
+
+func TestGuardRefusesCrossSiteAndBadHost(t *testing.T) {
+	h := newTestConsole(t).Handler()
+	post := func(host, site string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/dapps", strings.NewReader(`{"name":"g1","node":"n"}`))
+		req.Host = host
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	if c := post("127.0.0.1:8090", "cross-site"); c != http.StatusForbidden {
+		t.Errorf("cross-site POST: %d", c)
+	}
+	if c := post("evil.example:8090", ""); c != http.StatusForbidden {
+		t.Errorf("bad Host: %d", c)
+	}
+	if c := post("127.0.0.1:8090", "same-origin"); c != http.StatusCreated {
+		t.Errorf("same-origin POST: %d", c)
+	}
+	for _, host := range []string{"localhost", "[::1]:8090", "localhost:1"} {
+		if !loopbackHost(host) {
+			t.Errorf("%s should be loopback", host)
+		}
+	}
+	if loopbackHost("0.0.0.0:8090") || loopbackHost(":8090") {
+		t.Error("non-loopback accepted")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.Host = "rebind.example"
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("rebinding GET: %d", rr.Code)
+	}
+}
+
+func TestGatewayControlsLockedWhileRunning(t *testing.T) {
+	c := newTestConsole(t)
+	c.running = true
+	h := c.Handler()
+	if rr := do(h, http.MethodPost, "/api/gateway/n/auto", `{"on":true}`); rr.Code != http.StatusConflict {
+		t.Errorf("auto: %d", rr.Code)
+	}
+	if rr := do(h, http.MethodPost, "/api/gateway/n/register", `{"dappId":1}`); rr.Code != http.StatusConflict {
+		t.Errorf("register: %d", rr.Code)
+	}
+	c.SetAuto("n", true)
+	c.autoTick(t.Context()) // must not touch the cluster or record an error while running
+	if len(c.autoErrors()) != 0 {
+		t.Error("autoTick ran during a run")
+	}
+}
+
+func TestRunEndpointOnlyValidatesNames(t *testing.T) {
+	c := newTestConsole(t)
+	c.Scenarios = []Scenario{{Name: "s1", Description: "d1", Run: func(context.Context, *T) {}}}
+	h := c.Handler()
+	if rr := do(h, http.MethodPost, "/api/scenarios/run", `{"only":["nope"]}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("unknown name: %d", rr.Code)
+	}
+	if rr := do(h, http.MethodGet, "/api/scenarios", ""); !strings.Contains(rr.Body.String(), `"Description":"d1"`) {
+		t.Fatalf("list missing: %s", rr.Body)
+	}
+	if rr := do(h, http.MethodPost, "/api/scenarios/run", `{"only":["s1"]}`); rr.Code != http.StatusAccepted {
+		t.Fatalf("known name: %d", rr.Code)
 	}
 }

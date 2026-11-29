@@ -83,3 +83,38 @@ func TestRunAbortsWhenCleanupLeavesDirtyCluster(t *testing.T) {
 		t.Fatalf("results: %+v", got)
 	}
 }
+
+func TestPickScenariosFiltersInGivenOrder(t *testing.T) {
+	all := []Scenario{{Name: "s1"}, {Name: "s2"}, {Name: "s3"}}
+	got, err := pickScenarios(all, []string{"s3", "s1"})
+	if err != nil || len(got) != 2 || got[0].Name != "s3" || got[1].Name != "s1" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, _ := pickScenarios(all, nil); len(got) != 3 {
+		t.Fatalf("empty only must select all, got %d", len(got))
+	}
+	if _, err := pickScenarios(all, []string{"s9"}); err == nil {
+		t.Fatal("unknown name accepted")
+	}
+	if got := splitNames(" s3, ,s1 "); !reflect.DeepEqual(got, []string{"s3", "s1"}) {
+		t.Fatalf("splitNames: %v", got)
+	}
+}
+
+func TestRunScenariosRunsOnlyRequested(t *testing.T) {
+	c := newTestConsole(t)
+	var ran []string
+	mk := func(n string) Scenario {
+		return Scenario{Name: n, Run: func(context.Context, *T) { ran = append(ran, n) }}
+	}
+	c.Scenarios = []Scenario{mk("s1"), mk("s2"), mk("s3")}
+	if err := c.RunScenarios(context.Background(), []string{"s3", "s1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ran, []string{"s3", "s1"}) {
+		t.Fatalf("ran %v", ran)
+	}
+	if err := c.RunScenarios(context.Background(), []string{"zz"}, nil); err == nil {
+		t.Fatal("unknown name accepted")
+	}
+}

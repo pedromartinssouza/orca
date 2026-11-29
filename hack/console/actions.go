@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -197,6 +198,9 @@ func (c *Console) runAuto(ctx context.Context) {
 
 // autoTick runs one automatic Gateway pass; the last error per node is kept for the page.
 func (c *Console) autoTick(ctx context.Context) {
+	if c.isRunning() { // a scenario run owns the Gateway
+		return
+	}
 	for n, on := range c.autoState() {
 		if !on {
 			continue
@@ -216,7 +220,7 @@ func (c *Console) autoTick(ctx context.Context) {
 func (c *Console) recordAuto(node string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err == nil {
+	if err == nil || apierrors.IsNotFound(err) { // no inventory yet is the normal idle state
 		delete(c.autoErr, node)
 		return
 	}

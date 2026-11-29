@@ -135,7 +135,7 @@
   <section class="wide"><h2>Events</h2><div id="events"></div></section>
   <section class="wide">
     <h2>Scenarios</h2>
-    <div class="scbar"><button class="primary" id="runsc">Run scenarios</button><span id="scsum" class="muted"></span></div>
+    <div class="scbar"><button class="primary" id="runsc">Run all</button><span id="scsum" class="muted"></span></div>
     <div id="scenarios"></div>
   </section>
 </main>
@@ -143,7 +143,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ENC = encodeURIComponent;
-let errTimer = 0, staleSince = "";
+let errTimer = 0, staleSince = "", scRunning = false;   // scRunning locks the Gateway controls
 const openKeys = new Set();   // keys of <details> the user opened; survives re-renders
 const lastHTML = {};
 
@@ -172,8 +172,10 @@ async function api(method, path, body) {
 document.addEventListener("click", async ev => {
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
+  ev.preventDefault();   // buttons inside <summary> must not toggle the details
   const a = JSON.parse(b.dataset.args);
   if (b.dataset.act === "gw") await api("POST", `/api/gateway/${ENC(a.node)}/${a.action}`, { dappId: a.id });
+  if (b.dataset.act === "run") await api("POST", "/api/scenarios/run", { only: [a.name] });
   if (b.dataset.act === "update") await api("POST", `/api/dapps/${ENC(a.name)}/update`);
   if (b.dataset.act === "delete" && confirm("Delete " + a.name + "?")) await api("DELETE", `/api/dapps/${ENC(a.name)}`);
   refresh();
@@ -196,7 +198,7 @@ $("create").addEventListener("submit", async ev => {
 });
 
 const arg = o => esc(JSON.stringify(o));
-const btn = (label, act, o, cls) => `<button class="${cls || ""}" data-act="${act}" data-args="${arg(o)}">${esc(label)}</button>`;
+const btn = (label, act, o, cls, off) => `<button class="${cls || ""}" data-act="${act}" data-args="${arg(o)}"${off ? " disabled" : ""}>${esc(label)}</button>`;
 const SVG = {
   check: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
   cross: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
@@ -210,7 +212,7 @@ function stepper(d) {
   const cur = STEPS.findIndex(t => (conds.find(x => x.type === t) || {}).status !== "True");
   return `<ol class="steps">${STEPS.map((t, i) => {
     const c = conds.find(x => x.type === t);
-    const cls = !c || c.status === "Unknown" ? "pending" : c.status === "True" ? "done" : "failed";
+    const cls = !c || c.status === "Unknown" ? "pending" : c.status === "True" ? "done" : c.status === "False" && /Fail/.test(c.reason || "") ? "failed" : "pending";
     const tip = c ? `${c.reason || ""}: ${c.message || ""}` : "condition not set";
     const icon = cls === "done" ? SVG.check : cls === "failed" ? SVG.cross : SVG.dot;
     return `<li class="step ${cls}${i === cur ? " current" : ""}" title="${esc(t + " = " + (c ? c.status : "not set") + ". " + tip)}">
@@ -226,7 +228,8 @@ function renderNodes(s) {
     const gw = (s.Pods || []).filter(p => p.metadata.namespace === "orca-system" && p.spec.nodeName === n);
     const dep = (s.Gateways || []).find(d => d.metadata.name === "orca-gateway-" + n || d.spec.template.spec.nodeName === n);
     const phase = gw.length ? gw.map(p => p.status.phase).join(",") : "";
-    const pill = phase === "Running" ? `<span class="pill ok">Gateway: Running</span>`
+    const pill = gw.length && gw.every(p => p.status.phase === "Running")
+      ? `<span class="pill ok">Gateway: Running${gw.length > 1 ? " (" + gw.length + " pods)" : ""}</span>`
       : phase ? `<span class="pill warn">Gateway: ${esc(phase)}</span>`
       : dep ? `<span class="pill warn">Gateway: Pending (no pod)</span>` : `<span class="pill">Gateway: none</span>`;
     const spec = inv?.spec?.entries || [], st = inv?.status?.entries || [];
@@ -242,11 +245,11 @@ function renderNodes(s) {
         <td class="${x?.registered ? "ok" : "muted"}">${x?.registered ? "yes" : "no"}</td>
         <td class="${x?.advertised ? "ok" : "muted"}">${x?.advertised ? "yes" : "no"}</td>
         <td>${["register", "advertise", "withdraw"].map(a =>
-          btn(a[0].toUpperCase() + a.slice(1), "gw", { node: n, id, action: a }, "small")).join("")}</td></tr>`;
+          btn(a[0].toUpperCase() + a.slice(1), "gw", { node: n, id, action: a }, "small", scRunning)).join("")}</td></tr>`;
     }).join("");
     return `<div class="card">
       <div class="row"><span class="title">${esc(n)}</span>${pill}
-        <label class="switch grow" style="justify-content:flex-end"><input type="checkbox" data-auto="${esc(n)}" ${s.Auto?.[n] ? "checked" : ""}><span class="track"></span>Auto</label></div>
+        <label class="switch grow" style="justify-content:flex-end"><input type="checkbox" data-auto="${esc(n)}" ${s.Auto?.[n] ? "checked" : ""} ${scRunning ? "disabled" : ""}><span class="track"></span>Auto</label></div>
       <div class="hint">Auto: the simulated Gateway registers, advertises and withdraws by itself</div>
       ${err ? `<div class="callout bad">Auto error: ${esc(err)}</div>` : ""}
       <div class="tablewrap" style="margin-top:8px"><table>
@@ -273,12 +276,13 @@ function renderDapps(s) {
     const inv = (s.Inventories || []).find(i => i.metadata.name === node);
     const entry = (inv?.spec?.entries || []).find(e => e.dappId === id);
     const ref = d.status?.helmReleaseRef || "";
-    const hr = (s.HelmReleases || []).find(h => ref ? ref.endsWith(h.metadata.name) : h.metadata.name === name);
+    const hr = (s.HelmReleases || []).find(h => ref ? ref === h.metadata.namespace + "/" + h.metadata.name : h.metadata.name === name);
     const secName = hr?.spec?.values?.orca?.e3TokenSecret;
     const secs = (s.Secrets || []).filter(x => x.Name === secName);
     const secTxt = secs.length ? secs.map(x => {
-      const m = entry && entry.tokenHash === x.TokenHash;
-      return `<span class="mono">${esc(x.Name)}</span> ` + (m
+      return `<span class="mono">${esc(x.Name)}</span> ` + (!entry
+        ? `<span class="muted">no inventory entry</span>`
+        : entry.tokenHash === x.TokenHash
         ? `<span class="ok">${SVG.check} hash matches inventory</span>`
         : `<span class="warn">${SVG.warn} hash differs from inventory</span>`);
     }).join("<br>") : '<span class="muted">none</span>';
@@ -323,6 +327,7 @@ const scName = { pass: "pass", fail: "fail", "expected-blocked": "blocked" };
 async function refreshScenarios() {
   const r = await api("GET", "/api/scenarios");
   if (!r) return;
+  scRunning = r.Running;
   $("runsc").disabled = r.Running;
   const res = r.Results || [];
   const n = k => res.filter(x => x.Status === k).length;
@@ -334,17 +339,21 @@ async function refreshScenarios() {
     if (!g) groups.push(g = { name: x.Scenario, items: [] });
     g.items.push(x);
   });
+  const run = name => btn("Run", "run", { name }, "small", r.Running);
+  const rows = (r.Scenarios || []).map(sc => {
+    const g = groups.find(y => y.name === sc.Name);
+    if (!g) return `<div class="card row"><b>${esc(sc.Name)}</b><span class="muted grow">${esc(sc.Description)}</span>${run(sc.Name)}</div>`;
+    const worst = g.items.reduce((a, x) => (rank[x.Status] ?? 0) > (rank[a] ?? 0) ? x.Status : a, "pass");
+    const key = "sc:" + g.name;
+    return `<details class="sc ${scName[worst] || "pass"}" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}>
+      <summary>${scIcon[worst] || ""} ${esc(g.name)} <span class="muted" style="font-weight:400">(${esc(g.items.length)} checks) ${esc(sc.Description)}</span> <span style="margin-left:auto">${run(sc.Name)}</span></summary>
+      ${g.items.map(x => `<div class="chk"><span>${scIcon[x.Status] || ""}</span>
+        <span>${esc(x.Check)}${x.Status === "expected-blocked" ? ' <span class="pill warn">expected: blocked</span>' : ""}</span>
+        <span class="muted">${esc((x.Elapsed / 1e9).toFixed(1))}s</span><span class="d">${esc(x.Detail)}</span></div>`).join("")}
+    </details>`;
+  }).join("");
   setHTML("scenarios", (r.Error ? `<div class="callout bad">${esc(r.Error)}</div>` : "") +
-    (groups.map(g => {
-      const worst = g.items.reduce((a, x) => (rank[x.Status] ?? 0) > (rank[a] ?? 0) ? x.Status : a, "pass");
-      const key = "sc:" + g.name;
-      return `<details class="sc ${scName[worst] || "pass"}" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}>
-        <summary>${scIcon[worst] || ""} ${esc(g.name)} <span class="muted" style="font-weight:400">(${esc(g.items.length)} checks)</span></summary>
-        ${g.items.map(x => `<div class="chk"><span>${scIcon[x.Status] || ""}</span>
-          <span>${esc(x.Check)}${x.Status === "expected-blocked" ? ' <span class="pill warn">expected: blocked</span>' : ""}</span>
-          <span class="muted">${esc((x.Elapsed / 1e9).toFixed(1))}s</span><span class="d">${esc(x.Detail)}</span></div>`).join("")}
-      </details>`;
-    }).join("") || (r.Running ? "" : '<span class="muted">No results yet. Click Run scenarios.</span>')));
+    (r.Running ? '<div class="callout hint">A run is in progress: Gateway controls are locked.</div>' : "") + rows);
 }
 
 async function refresh() {

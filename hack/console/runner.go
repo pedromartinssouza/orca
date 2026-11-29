@@ -40,8 +40,9 @@ type CheckResult struct {
 
 // Scenario is one independent lifecycle scenario.
 type Scenario struct {
-	Name string
-	Run  func(ctx context.Context, t *T)
+	Name        string // s1, s2, ...
+	Description string // one line
+	Run         func(ctx context.Context, t *T)
 }
 
 // abort unwinds a scenario after a failed check.
@@ -138,7 +139,7 @@ func (t *T) Act(name string, fn func(ctx context.Context) error) {
 func (t *T) Cleanup(f func(ctx context.Context)) { t.cleanups = append(t.cleanups, f) }
 
 func (t *T) runCleanups() {
-	// The run context may be cancelled; cleanup still has to leave the cluster clean.
+	// The run context may be canceled; cleanup still has to leave the cluster clean.
 	ctx := context.WithoutCancel(t.ctx)
 	for _, f := range slices.Backward(t.cleanups) {
 		f(ctx)
@@ -203,25 +204,43 @@ func (c *Console) precheck(ctx context.Context) error {
 	return nil
 }
 
+// pickScenarios returns all when only is empty, else the named scenarios in the given order.
+// An unknown name is a badInput error.
+func pickScenarios(all []Scenario, only []string) ([]Scenario, error) {
+	if len(only) == 0 {
+		return all, nil
+	}
+	out := make([]Scenario, 0, len(only))
+	for _, n := range only {
+		i := slices.IndexFunc(all, func(s Scenario) bool { return s.Name == n })
+		if i < 0 {
+			return nil, badInput("unknown scenario " + n)
+		}
+		out = append(out, all[i])
+	}
+	return out, nil
+}
+
+func (c *Console) isRunning() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.running
+}
+
 // run executes the selected scenarios sequentially. The caller holds the run lock.
 func (c *Console) run(ctx context.Context, only []string, report func(CheckResult)) error {
+	selected, err := pickScenarios(c.Scenarios, only)
+	if err != nil {
+		return err
+	}
 	if err := c.precheck(ctx); err != nil {
 		return err
 	}
 	prev := c.autoState()
-	for _, n := range append(slices.Collect(func(yield func(string) bool) {
-		for k := range prev {
-			if !yield(k) {
-				return
-			}
-		}
-	}), workerNodes...) {
+	for n := range prev {
 		c.SetAuto(n, false)
 	}
 	defer func() {
-		for _, n := range workerNodes {
-			c.SetAuto(n, prev[n])
-		}
 		for n, on := range prev {
 			c.SetAuto(n, on)
 		}
@@ -232,10 +251,7 @@ func (c *Console) run(ctx context.Context, only []string, report func(CheckResul
 			report(r)
 		}
 	}
-	for _, s := range c.Scenarios {
-		if len(only) > 0 && !slices.Contains(only, s.Name) {
-			continue
-		}
+	for _, s := range selected {
 		if ctx.Err() != nil {
 			break
 		}
@@ -262,13 +278,16 @@ func (c *Console) RunScenarios(ctx context.Context, only []string, report func(C
 }
 
 // startRun begins a background run for the page.
-func (c *Console) startRun() error {
+func (c *Console) startRun(only []string) error {
+	if _, err := pickScenarios(c.Scenarios, only); err != nil {
+		return err
+	}
 	if err := c.acquire(); err != nil {
 		return err
 	}
 	go func() {
 		defer c.release()
-		if err := c.run(context.Background(), nil, nil); err != nil {
+		if err := c.run(context.Background(), only, nil); err != nil {
 			c.mu.Lock()
 			c.runErr = err.Error()
 			c.mu.Unlock()
@@ -279,15 +298,22 @@ func (c *Console) startRun() error {
 
 // scenarioState is the GET /api/scenarios body.
 type scenarioState struct {
-	Results []CheckResult
-	Running bool
-	Error   string
+	Scenarios []scenarioInfo
+	Results   []CheckResult
+	Running   bool
+	Error     string
 }
+
+type scenarioInfo struct{ Name, Description string }
 
 func (c *Console) scenarioState() scenarioState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return scenarioState{Results: slices.Clone(c.results), Running: c.running, Error: c.runErr}
+	list := make([]scenarioInfo, 0, len(c.Scenarios))
+	for _, s := range c.Scenarios {
+		list = append(list, scenarioInfo{s.Name, s.Description})
+	}
+	return scenarioState{Scenarios: list, Results: slices.Clone(c.results), Running: c.running, Error: c.runErr}
 }
 
 // ignoreNotFound turns a NotFound error into nil.
