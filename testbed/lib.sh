@@ -14,6 +14,8 @@ export RIC_DEP_RECIPE="example_recipe_latest_stable.yaml"
 
 export ORCA_CHART_VERSION="${ORCA_CHART_VERSION:-0.5.0}"
 export ORCA_NAMESPACE="orca-system"
+# chart = published OCI chart; local = build and install from this checkout
+export ORCA_SOURCE="${ORCA_SOURCE:-chart}"
 
 export NONRTRIC_NAMESPACE="nonrtric"
 export NONRTRIC_COMMON_VERSION="2.0.0"
