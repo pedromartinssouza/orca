@@ -16,7 +16,8 @@ if [ "$ORCA_SOURCE" = local ]; then
   helm upgrade --install orca charts/orca --kube-context "$KIND_CONTEXT" \
     -n "$ORCA_NAMESPACE" --create-namespace \
     --set image.repository=orca --set image.tag=e2e --set image.pullPolicy=Never \
-    --set gateway.image="${ORCA_GATEWAY_IMAGE:-registry.k8s.io/pause:3.10}"
+    --set gateway.image="${ORCA_GATEWAY_IMAGE:-registry.k8s.io/pause:3.10}" \
+    --set gateway.readinessProbe="$([ -n "${ORCA_GATEWAY_IMAGE:-}" ] && echo true || echo false)"  # the pause image has no /gateway
   # Same tag on rebuild: restart so the new image is picked up.
   kubectl --context "$KIND_CONTEXT" -n "$ORCA_NAMESPACE" rollout restart deployment/orca
   kubectl --context "$KIND_CONTEXT" -n "$ORCA_NAMESPACE" rollout status deployment/orca --timeout=180s

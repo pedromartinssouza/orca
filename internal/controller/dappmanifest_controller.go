@@ -60,6 +60,10 @@ type DappManifestReconciler struct {
 	// GatewayImage and GatewayNamespace configure the per-node Gateway Deployment.
 	GatewayImage     string
 	GatewayNamespace string
+	// GatewayE2SocketDir is the node directory shared with the DU, mounted at the same path in the Gateway.
+	GatewayE2SocketDir string
+	// GatewayReadinessProbe adds the readiness probe to the Gateway container.
+	GatewayReadinessProbe bool
 }
 
 // +kubebuilder:rbac:groups=cache.orca.com,resources=dappmanifests,verbs=get;list;watch;create;update;patch;delete

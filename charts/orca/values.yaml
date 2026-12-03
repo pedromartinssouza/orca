@@ -23,3 +23,7 @@ leaderElection:
 
 gateway:
   image: ghcr.io/pedromartinssouza/orca-gateway:latest
+  # Node directory shared with the DU, mounted at the same path in the Gateway.
+  e2SocketDir: /var/run/orca/e2
+  # Set false when gateway.image has no /gateway binary (e.g. the pause image).
+  readinessProbe: true

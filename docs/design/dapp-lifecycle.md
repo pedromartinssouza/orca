@@ -88,6 +88,7 @@ How rotation works:
 - ORCA reads Gateway readiness from the Deployment status. No Flux is involved for the Gateway.
 - The Gateway image and config come from ORCA flags/config (one global value, no new CRD).
 - The Gateway pod uses a ServiceAccount and gets its node name via the Downward API (`spec.nodeName`). It watches only its own DappInventory.
+- The Gateway mounts the node directory `/var/run/orca/e2` (hostPath, `DirectoryOrCreate`, flag `--gateway-e2-socket-dir`) at the same path, where the DU hook creates its socket. The pod runs as UID/GID 65532, the only peer the DU accepts, and gets the socket path in `GATEWAY_E2_SOCKET`. A readiness probe (`/gateway --check-ready`, every 2 s, flag `--gateway-readiness-probe`) passes only with a confirmed or pending E2 registration, so Gateway readiness means the RAN Function is registered. The probe is turned off for placeholder images that have no `/gateway`.
 
 Gateway implementation:
 - **Language:** C++, built on `dApp-libe3` (the `E3Agent` class is the RAN side of E3, with ASN.1 APER encoding and ZMQ over IPC).

@@ -26,7 +26,8 @@ var _ = Describe("ensureGateway", func() {
 			Fail(err.Error())
 		}
 		r = &DappManifestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
-			GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system"}
+			GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system",
+			GatewayE2SocketDir: "/var/run/orca/e2", GatewayReadinessProbe: true}
 	})
 
 	// newInventory creates the inventory and removes it and its Gateway afterwards (envtest has no GC).
@@ -74,6 +75,46 @@ var _ = Describe("ensureGateway", func() {
 		ready, err = r.ensureGateway(ctx, inv)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ready).To(BeTrue())
+	})
+
+	It("mounts the E2 socket directory and probes readiness", func() {
+		inv := newInventory("node-m")
+		_, err := r.ensureGateway(ctx, inv)
+		Expect(err).NotTo(HaveOccurred())
+		key := types.NamespacedName{Name: gatewayName("node-m"), Namespace: "orca-system"}
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		pod := dep.Spec.Template.Spec
+		Expect(pod.Volumes).To(HaveLen(1))
+		Expect(pod.Volumes[0].Name).To(Equal("e2-socket"))
+		Expect(pod.Volumes[0].HostPath.Path).To(Equal("/var/run/orca/e2"))
+		Expect(*pod.Volumes[0].HostPath.Type).To(Equal(corev1.HostPathDirectoryOrCreate))
+		c := pod.Containers[0]
+		Expect(c.VolumeMounts).To(ConsistOf(corev1.VolumeMount{Name: "e2-socket", MountPath: "/var/run/orca/e2"}))
+		Expect(c.Env).To(ContainElement(corev1.EnvVar{Name: "GATEWAY_E2_SOCKET", Value: "/var/run/orca/e2/du.sock"}))
+		Expect(*c.SecurityContext.RunAsUser).To(Equal(int64(65532)))
+		Expect(*c.SecurityContext.RunAsGroup).To(Equal(int64(65532)))
+		Expect(*c.SecurityContext.RunAsNonRoot).To(BeTrue())
+		Expect(c.ReadinessProbe.Exec.Command).To(Equal([]string{"/gateway", "--check-ready"}))
+		Expect(c.ReadinessProbe.PeriodSeconds).To(Equal(int32(2)))
+
+		// A second call changes nothing, even after API-server defaulting of the probe.
+		counting := &updateCounter{Client: k8sClient}
+		r.Client = counting
+		_, err = r.ensureGateway(ctx, inv)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(counting.updates).To(BeZero())
+		after := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, after)).To(Succeed())
+		Expect(after.Generation).To(Equal(dep.Generation))
+
+		// Turning the probe off removes it from the existing Deployment.
+		r.Client = k8sClient
+		r.GatewayReadinessProbe = false
+		_, err = r.ensureGateway(ctx, inv)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, after)).To(Succeed())
+		Expect(after.Spec.Template.Spec.Containers[0].ReadinessProbe).To(BeNil())
 	})
 
 	It("accepts a node name longer than the 63 character label limit", func() {
