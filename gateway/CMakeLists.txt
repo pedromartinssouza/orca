@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(ASN1_DIR ${CMAKE_BINARY_DIR}/asn1)
 file(MAKE_DIRECTORY ${ASN1_DIR})
 execute_process(
-  COMMAND asn1c -no-gen-BER -no-gen-UPER -no-gen-OER -no-gen-JER
+  COMMAND asn1c -no-gen-BER -no-gen-UPER -no-gen-OER -no-gen-JER -no-gen-XER
           -fcompound-names -no-gen-example -findirect-choice -fno-include-deps
           -D ${ASN1_DIR} ${CMAKE_SOURCE_DIR}/asn1/e2sm_dapp_v0_standard.asn
   OUTPUT_QUIET

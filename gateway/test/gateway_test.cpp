@@ -14,6 +14,7 @@
 #include <string>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
@@ -101,9 +102,9 @@ struct fake_hook {
   }
 
   // A read or accept that takes longer than any expected reaction of the Gateway fails.
-  static void set_timeout(int fd)
+  static void set_timeout(int fd, int seconds = 4)
   {
-    timeval tv{4, 0};
+    timeval tv{seconds, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   }
 
@@ -231,6 +232,39 @@ static void registers_after_the_previous_owner_leaves()
   CHECK(state_becomes("confirmed"));
 }
 
+// The DU does not retry after the RIC rejects the RAN Function. A new connection makes it send the update again.
+static void reconnects_after_a_ric_rejection()
+{
+  fake_hook hook;
+  hook.expect_registration();
+  hook.send(ric_rejected);
+  fake_hook::set_timeout(hook.conn, 15);
+  CHECK(hook.closed_by_gateway());
+  hook.expect_registration();
+
+  // A rejection followed by good news keeps the connection.
+  for (const bytes& good : {confirmed, resynced}) {
+    hook.send(ric_rejected);
+    hook.send(good);
+    fake_hook::set_timeout(hook.conn, 11);
+    CHECK(!hook.closed_by_gateway());
+    CHECK(ready());
+  }
+}
+
+static void failed_state_write_is_not_ready()
+{
+  fake_hook hook;
+  hook.expect_registration();
+  hook.send(confirmed);
+  CHECK(state_becomes("confirmed"));
+  CHECK(mkdir("/tmp/gateway.state.tmp", 0700) == 0);
+  hook.send(ric_rejected);
+  const bool removed = state_becomes("");
+  rmdir("/tmp/gateway.state.tmp");
+  CHECK(removed && !ready());
+}
+
 static void reconnects_after_socket_loss()
 {
   fake_hook hook;
@@ -278,6 +312,8 @@ int main(int argc, char** argv)
   RUN(client_registers_and_handles_result);
   RUN(sigterm_exits_without_deregister);
   RUN(registers_after_the_previous_owner_leaves);
+  RUN(failed_state_write_is_not_ready);
+  RUN(reconnects_after_a_ric_rejection);
   RUN(reconnects_after_socket_loss);
   RUN(invalid_frames_close_the_connection);
   std::fprintf(stderr, "all tests passed\n");

@@ -20,6 +20,8 @@ static void set_state(const std::string& state)
   file.close();
   if (!file || std::rename(tmp.c_str(), state_file) != 0) {
     std::fprintf(stderr, "Failed to write %s: %s\n", state_file, std::strerror(errno));
+    // A stale state must not keep the Gateway ready.
+    unlink(state_file);
   }
 }
 
@@ -65,6 +67,12 @@ static bool serve(int fd, const std::vector<uint8_t>& definition)
     return send(fd, reg.data(), reg.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(reg.size());
   };
 
+  // Ends the connection after the given silence. 0 waits forever.
+  auto set_silence_limit = [&](time_t seconds) {
+    const timeval limit{seconds, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+  };
+
   bool                 greeted = false;
   bool                 on_ric  = false;
   std::vector<uint8_t> frame;
@@ -102,6 +110,9 @@ static bool serve(int fd, const std::vector<uint8_t>& definition)
                      reason_name(outcome, reason));
         set_state(states[outcome]);
         on_ric = outcome == protocol::confirmed;
+        // The hook does not retry after the RIC rejects the RAN Function, but it does when a new connection registers it.
+        // Any better news during the wait keeps this connection.
+        set_silence_limit(outcome == protocol::rejected && id != 0 ? 10 : 0);
         // ID 0 means the hook did not take the registration, for example because the Gateway this one replaces is still
         // connected. The retry must come within the 3 s grace time that starts when that Gateway disconnects.
         if (outcome == protocol::rejected && id == 0) {
@@ -119,6 +130,7 @@ static bool serve(int fd, const std::vector<uint8_t>& definition)
         std::fprintf(stderr, "Resynced: RAN Function %u, revision %u\n", id, revision);
         set_state("confirmed");
         on_ric = true;
+        set_silence_limit(0);
       }
     } else if (valid && type == protocol::lost) {
       valid = r.complete();
