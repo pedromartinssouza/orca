@@ -21,3 +21,13 @@ jobs:
         run: |
           go mod tidy
           make test
+
+  gateway:
+    name: Gateway
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Running Gateway Tests
+        run: make gateway-test
