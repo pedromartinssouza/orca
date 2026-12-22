@@ -4,6 +4,9 @@ project(orca-gateway C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Patched libe3 (see third_party/libe3), installed by the Dockerfile. Nothing links it yet.
+find_package(libe3 REQUIRED)
+
 # The E2SM-DAPP codec is generated and never committed.
 set(ASN1_DIR ${CMAKE_BINARY_DIR}/asn1)
 file(MAKE_DIRECTORY ${ASN1_DIR})
