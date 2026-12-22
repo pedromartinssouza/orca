@@ -7,14 +7,15 @@ index 367148e..96bc23d 100644
 +find_dependency(tl-expected REQUIRED)
  
 diff --git a/include/libe3/e3_agent.hpp b/include/libe3/e3_agent.hpp
-index b09af9f..8091544 100644
+index b09af9f..446a5f9 100644
 --- a/include/libe3/e3_agent.hpp
 +++ b/include/libe3/e3_agent.hpp
-@@ -183,2 +183,15 @@ public:
+@@ -183,2 +183,16 @@ public:
  
 +    /**
 +     * @brief Set callback for dApp lifecycle events (ORCA fork). RAN role, call before start().
-+     * Runs on library threads and must not block.
++     * Runs on library threads and must not block. Events of one dApp arrive in lifecycle order.
++     * Handlers must not call lifecycle APIs (release_dapp, ...) synchronously: hand the event to your own queue.
 +     */
 +    void set_dapp_event_handler(DAppEventHandler handler);
 +
@@ -26,7 +27,7 @@ index b09af9f..8091544 100644
 +    ErrorCode release_dapp(uint32_t dapp_id);
 +
      // =========================================================================
-@@ -249,2 +262,5 @@ public:
+@@ -249,2 +263,5 @@ public:
  
 +    /** True between a positive SetupResponse and a release by the RAN (ORCA fork). */
 +    bool is_setup() const noexcept;
@@ -43,7 +44,7 @@ index baf7587..e8d2f4c 100644
 +        const std::string& auth_token = ""
      );
 diff --git a/include/libe3/e3_interface.hpp b/include/libe3/e3_interface.hpp
-index 62706da..0f2aa51 100644
+index 62706da..08a1a20 100644
 --- a/include/libe3/e3_interface.hpp
 +++ b/include/libe3/e3_interface.hpp
 @@ -29,2 +29,4 @@
@@ -72,14 +73,17 @@ index 62706da..0f2aa51 100644
      std::unique_ptr<std::thread> sm_data_thread_;
 +    std::unique_ptr<std::thread> heartbeat_thread_;  // RAN role only
  
-@@ -228,2 +242,14 @@ private:
+@@ -228,2 +242,17 @@ private:
      DAppStatusChangedHandler dapp_status_changed_handler_;
 +    DAppEventHandler dapp_event_handler_;
 +
 +    // RAN role: last heartbeat (or registration) time per registered dApp.
 +    // Serializes registration, replacement and removal of dApps (setup thread, monitor, release paths).
-+    // Lock order: lifecycle_mu_ before last_seen_mu_. Events are fired after it is released.
++    // Lock order: lifecycle_mu_, then event_delivery_mu_ or last_seen_mu_. Events are fired under
++    // event_delivery_mu_ only, taken hand-over-hand before lifecycle_mu_ is released, so they reach the
++    // handler in lifecycle order. stop_sm runs under lifecycle_mu_ via sm_lifecycle_callback_: SM threads must never take it.
 +    std::mutex lifecycle_mu_;
++    std::mutex event_delivery_mu_;
 +    std::mutex last_seen_mu_;
 +    std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> last_seen_;
 +
@@ -87,13 +91,13 @@ index 62706da..0f2aa51 100644
 +    std::mutex pending_sub_mu_;
 +    std::unordered_map<uint32_t, uint32_t> pending_subscriptions_;
  
-@@ -285,2 +311,5 @@ private:
+@@ -285,2 +314,5 @@ private:
  
 +    /** RAN role: unregisters dApps whose last heartbeat is older than heartbeat_timeout. */
 +    void heartbeat_monitor_loop();
 +
      // =========================================================================
-@@ -296,3 +325,13 @@ private:
+@@ -296,3 +328,13 @@ private:
      void handle_release_message(const ReleaseMessage &release);
 -    void handle_dapp_disconnection(uint32_t dapp_id);
 +    void handle_dapp_disconnection(uint32_t dapp_id, DAppEvent terminal_event);
@@ -255,7 +259,7 @@ index 03213d0..6ec9600 100644
 +
  std::vector<uint32_t> E3Agent::subscribed_ran_functions() const {
 diff --git a/src/core/e3_interface.cpp b/src/core/e3_interface.cpp
-index d3aae34..9f86d0d 100644
+index d3aae34..5148c46 100644
 --- a/src/core/e3_interface.cpp
 +++ b/src/core/e3_interface.cpp
 @@ -157,2 +157,9 @@ ErrorCode E3Interface::start() {
@@ -298,7 +302,7 @@ index d3aae34..9f86d0d 100644
 +            }
 +
              default:
-@@ -502,2 +527,32 @@ void E3Interface::sm_data_handler_loop() {
+@@ -502,2 +527,34 @@ void E3Interface::sm_data_handler_loop() {
  
 +void E3Interface::heartbeat_monitor_loop() {
 +    constexpr auto TICK = std::chrono::milliseconds(20);
@@ -307,10 +311,11 @@ index d3aae34..9f86d0d 100644
 +        const auto now = std::chrono::steady_clock::now();
 +        PendingEvents events;
 +        bool dropped = false;
++        std::unique_lock<std::mutex> delivery(event_delivery_mu_, std::defer_lock);
 +        {
 +            // Holding lifecycle_mu_ keeps a concurrent setup from re-registering an ID between the
 +            // expiry check and the drop.
-+            std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
++            std::unique_lock<std::mutex> lifecycle(lifecycle_mu_);
 +            std::vector<uint32_t> expired;
 +            {
 +                std::lock_guard<std::mutex> lk(last_seen_mu_);
@@ -324,6 +329,7 @@ index d3aae34..9f86d0d 100644
 +                E3_LOG_WARN(LOG_TAG) << "dApp " << id << " missed its heartbeat deadline";
 +                dropped |= drop_dapp_locked(id, DAppEvent::TIMED_OUT, events);
 +            }
++            delivery.lock();
 +        }
 +        if (dropped) notify_dapp_status_changed();
 +        fire_events(events);
@@ -331,7 +337,7 @@ index d3aae34..9f86d0d 100644
 +}
 +
  // =========================================================================
-@@ -516,4 +571,30 @@ void E3Interface::handle_setup_request(const SetupRequest& request, uint32_t req
+@@ -516,4 +573,33 @@ void E3Interface::handle_setup_request(const SetupRequest& request, uint32_t req
      // Register the dApp
 -    auto [result, dapp_id] = subscription_manager_->register_dapp();
 +    std::optional<uint32_t> wanted;
@@ -345,8 +351,9 @@ index d3aae34..9f86d0d 100644
 +    }
 +    PendingEvents events;
 +    bool replaced = false;
++    std::unique_lock<std::mutex> delivery(event_delivery_mu_, std::defer_lock);
 +    if (result == ErrorCode::SUCCESS) {
-+        std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
++        std::unique_lock<std::mutex> lifecycle(lifecycle_mu_);
 +        if (wanted && subscription_manager_->is_dapp_registered(*wanted)) {
 +            // The dApp lost its state and sets up again: the old registration is stale.
 +            E3_LOG_INFO(LOG_TAG) << "Replacing stale registration of dApp " << *wanted;
@@ -358,25 +365,27 @@ index d3aae34..9f86d0d 100644
 +            last_seen_[dapp_id] = std::chrono::steady_clock::now();
 +            events.emplace_back(DAppEvent::REGISTERED, dapp_id, 0);
 +        }
++        delivery.lock();
 +    }
      assigned_dapp_id = dapp_id;
 +    if (replaced) notify_dapp_status_changed();
 +    fire_events(events);
++    if (delivery.owns_lock()) delivery.unlock();
      
-@@ -557,3 +638,3 @@ void E3Interface::handle_setup_request(const SetupRequest& request, uint32_t req
+@@ -557,3 +643,3 @@ void E3Interface::handle_setup_request(const SetupRequest& request, uint32_t req
          config_.e3ap_version,
 -        assigned_dapp_id,  // dapp_identifier
 +        response_code == ResponseCode::POSITIVE ? std::optional<uint32_t>(assigned_dapp_id) : std::nullopt,  // dapp_identifier
          config_.ran_identifier,  // ran_identifier
-@@ -600,2 +681,3 @@ void E3Interface::handle_subscription_request(const SubscriptionRequest& request
+@@ -600,2 +686,3 @@ void E3Interface::handle_subscription_request(const SubscriptionRequest& request
                  notify_dapp_status_changed();
 +                fire_event(DAppEvent::SUBSCRIBED, request.dapp_identifier, request.ran_function_identifier);
              }
-@@ -628,2 +710,3 @@ void E3Interface::handle_subscription_delete(const SubscriptionDelete& del, uint
+@@ -628,2 +715,3 @@ void E3Interface::handle_subscription_delete(const SubscriptionDelete& del, uint
      
 +    const auto before = subscription_manager_->get_dapp_subscriptions(del.dapp_identifier);
      ErrorCode result = subscription_manager_->remove_subscription_by_id(
-@@ -637,2 +720,7 @@ void E3Interface::handle_subscription_delete(const SubscriptionDelete& del, uint
+@@ -637,2 +725,7 @@ void E3Interface::handle_subscription_delete(const SubscriptionDelete& del, uint
          notify_dapp_status_changed();
 +        for (uint32_t rf : before) {
 +            if (!subscription_manager_->is_subscribed(del.dapp_identifier, rf)) {
@@ -384,7 +393,7 @@ index d3aae34..9f86d0d 100644
 +            }
 +        }
      } else {
-@@ -688,23 +776,79 @@ void E3Interface::handle_release_message(const ReleaseMessage& release) {
+@@ -688,23 +781,81 @@ void E3Interface::handle_release_message(const ReleaseMessage& release) {
      E3_LOG_INFO(LOG_TAG) << "Handling release message from dApp " << release.dapp_identifier;
 -
 -    handle_dapp_disconnection(release.dapp_identifier);
@@ -416,9 +425,11 @@ index d3aae34..9f86d0d 100644
 +bool E3Interface::drop_dapp(uint32_t dapp_id, std::optional<DAppEvent> terminal_event) {
 +    PendingEvents events;
 +    bool dropped;
++    std::unique_lock<std::mutex> delivery(event_delivery_mu_, std::defer_lock);
 +    {
-+        std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
++        std::unique_lock<std::mutex> lifecycle(lifecycle_mu_);
 +        dropped = drop_dapp_locked(dapp_id, terminal_event, events);
++        delivery.lock();
      }
 +    if (dropped) notify_dapp_status_changed();
 +    fire_events(events);
@@ -481,26 +492,26 @@ index d3aae34..9f86d0d 100644
 +    send_release(dapp_id);
 +    return ErrorCode::SUCCESS;
  }
-@@ -728,3 +872,4 @@ void E3Interface::setup_loop_dapp() {
+@@ -728,3 +879,4 @@ void E3Interface::setup_loop_dapp() {
          config_.dapp_version,
 -        config_.vendor
 +        config_.vendor,
 +        config_.auth_token
      );
-@@ -743,2 +888,3 @@ void E3Interface::setup_loop_dapp() {
+@@ -743,2 +895,3 @@ void E3Interface::setup_loop_dapp() {
      bool got_response = false;
 +    bool positive = false;
      while (!should_stop_.load() && retries < MAX_RETRIES) {
-@@ -772,2 +918,3 @@ void E3Interface::setup_loop_dapp() {
+@@ -772,2 +925,3 @@ void E3Interface::setup_loop_dapp() {
                      got_response = true;
 +                    positive = resp->response_code == ResponseCode::POSITIVE;
                  }
-@@ -787,3 +934,3 @@ void E3Interface::setup_loop_dapp() {
+@@ -787,3 +941,3 @@ void E3Interface::setup_loop_dapp() {
          setup_complete_ = true;
 -        setup_succeeded_ = got_response;
 +        setup_succeeded_ = positive;  // a negative response completes setup as CONNECTION_FAILED
      }
-@@ -840,2 +987,7 @@ void E3Interface::inbound_loop_dapp() {
+@@ -840,2 +994,7 @@ void E3Interface::inbound_loop_dapp() {
              }
 +            case PduType::RELEASE_MESSAGE: {
 +                auto* r = std::get_if<ReleaseMessage>(&pdu.choice);
@@ -508,7 +519,7 @@ index d3aae34..9f86d0d 100644
 +                break;
 +            }
              default:
-@@ -863,3 +1015,20 @@ void E3Interface::outbound_loop_dapp() {
+@@ -863,3 +1022,20 @@ void E3Interface::outbound_loop_dapp() {
  
 +    // Heartbeats are sent from this loop: it already owns the outbound socket.
 +    std::chrono::steady_clock::time_point last_heartbeat{};
@@ -529,7 +540,7 @@ index d3aae34..9f86d0d 100644
 +        }
 +
          auto pdu_opt = response_queue_->pop(std::chrono::milliseconds(10));
-@@ -913,9 +1082,10 @@ void E3Interface::handle_subscription_response(const SubscriptionResponse& resp)
+@@ -913,9 +1089,10 @@ void E3Interface::handle_subscription_response(const SubscriptionResponse& resp)
          && resp.subscription_id.has_value()) {
 -        // We need the RAN function id; find it via the request_id mapping.
 -        // Since we don't separately track requested rf_id at this layer yet,
@@ -547,7 +558,7 @@ index d3aae34..9f86d0d 100644
 +            pending_subscriptions_.erase(it);
 +        }
      }
-@@ -956,2 +1126,17 @@ void E3Interface::handle_xapp_control_action(const XAppControlAction& action) {
+@@ -956,2 +1133,17 @@ void E3Interface::handle_xapp_control_action(const XAppControlAction& action) {
  
 +void E3Interface::handle_release_from_ran(const ReleaseMessage& release) {
 +    if (!dapp_state_) return;
@@ -565,14 +576,14 @@ index d3aae34..9f86d0d 100644
 +}
 +
  void E3Interface::handle_message_ack(const MessageAck& ack) {
-@@ -1009,2 +1194,6 @@ ErrorCode E3Interface::queue_subscription_request(
+@@ -1009,2 +1201,6 @@ ErrorCode E3Interface::queue_subscription_request(
      pdu.message_id = generate_message_id();
 +    {
 +        std::lock_guard<std::mutex> lk(pending_sub_mu_);
 +        pending_subscriptions_[pdu.message_id] = ran_function_id;
 +    }
      return queue_outbound(std::move(pdu));
-@@ -1025,2 +1214,4 @@ ErrorCode E3Interface::queue_subscription_delete(uint32_t ran_function_id) {
+@@ -1025,2 +1221,4 @@ ErrorCode E3Interface::queue_subscription_delete(uint32_t ran_function_id) {
      pdu.message_id = generate_message_id();
 +    // ponytail: optimistic, a NEGATIVE ack from the RAN is not reflected back here.
 +    dapp_state_->remove_subscription_by_rf(ran_function_id);
