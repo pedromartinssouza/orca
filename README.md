@@ -38,7 +38,7 @@ kubectl apply -f my-dapp.yaml
 kubectl get dappmanifest my-dapp   # INSTALLED=True once deployed; READY=True needs the Gateway (below)
 ```
 
-ORCA first starts a Gateway RAN Function pod on the target node and deploys the dApp only once the DappManifest shows `GatewayReady=True`. `Ready=True` additionally needs the Gateway to register the dApp over E3 and advertise it to the Near-RT RIC (conditions `Registered` and `Advertised`). The Gateway isn't built yet, so until it exists you can pass a placeholder image to `--gateway-image` (chart value `gateway.image`), for example `registry.k8s.io/pause:3.10`. The dApp then reaches `Installed=True`, and `Ready` stays `False`.
+ORCA first starts a Gateway RAN Function pod on the target node and deploys the dApp only once the DappManifest shows `GatewayReady=True`. `Ready=True` additionally needs the Gateway to register the dApp over E3 and advertise it to the Near-RT RIC (conditions `Registered` and `Advertised`). The Gateway isn't built yet, so until it exists you can pass a placeholder image to `--gateway-image` (chart value `gateway.image`), for example `registry.k8s.io/pause:3.10`, together with `--gateway-readiness-probe=false` (chart value `gateway.readinessProbe=false`), because the placeholder has no `/gateway` to probe. The dApp then reaches `Installed=True`, and `Ready` stays `False`.
 
 ### Breaking change in v1alpha1
 

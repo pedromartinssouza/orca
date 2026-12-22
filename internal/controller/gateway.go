@@ -24,7 +24,21 @@ const (
 	// the 63 character label value limit.
 	nodeHashLabel    = "orca.cache.orca.com/node-hash"
 	gatewayContainer = "gateway"
+	e2SocketVolume   = "e2-socket"
+	// gatewayUID is the UID and GID of the Gateway image's user; the DU accepts only this peer.
+	gatewayUID int64 = 65532
 )
+
+// upsert replaces the element of s with the same name as v, or appends v.
+func upsert[T any](s []T, v T, name func(T) string) []T {
+	for i := range s {
+		if name(s[i]) == name(v) {
+			s[i] = v
+			return s
+		}
+	}
+	return append(s, v)
+}
 
 func gatewayName(node string) string { return "orca-gateway-" + node }
 
@@ -74,18 +88,30 @@ func (r *DappManifestReconciler) ensureGateway(ctx context.Context, inv *cachev1
 		}
 		c := &pod.Containers[i]
 		c.Image = r.GatewayImage
-		nodeEnv := corev1.EnvVar{
+		envName := func(e corev1.EnvVar) string { return e.Name }
+		c.Env = upsert(c.Env, corev1.EnvVar{
 			Name:      "NODE_NAME",
 			ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "spec.nodeName"}},
+		}, envName)
+		c.Env = upsert(c.Env, corev1.EnvVar{Name: "GATEWAY_E2_SOCKET", Value: r.GatewayE2SocketDir + "/du.sock"}, envName)
+		pod.Volumes = upsert(pod.Volumes, corev1.Volume{Name: e2SocketVolume, VolumeSource: corev1.VolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: r.GatewayE2SocketDir, Type: ptr.To(corev1.HostPathDirectoryOrCreate)},
+		}}, func(v corev1.Volume) string { return v.Name })
+		c.VolumeMounts = upsert(c.VolumeMounts, corev1.VolumeMount{Name: e2SocketVolume, MountPath: r.GatewayE2SocketDir},
+			func(m corev1.VolumeMount) string { return m.Name })
+		c.SecurityContext = &corev1.SecurityContext{
+			RunAsUser: ptr.To(gatewayUID), RunAsGroup: ptr.To(gatewayUID), RunAsNonRoot: ptr.To(true),
 		}
-		j := 0
-		for j < len(c.Env) && c.Env[j].Name != nodeEnv.Name {
-			j++
-		}
-		if j == len(c.Env) {
-			c.Env = append(c.Env, nodeEnv)
-		} else {
-			c.Env[j] = nodeEnv
+		switch {
+		case !r.GatewayReadinessProbe:
+			c.ReadinessProbe = nil
+		case c.ReadinessProbe == nil:
+			c.ReadinessProbe = &corev1.Probe{}
+			fallthrough
+		default:
+			// Only these fields are set, so the API server's defaults for the others stay untouched.
+			c.ReadinessProbe.ProbeHandler = corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/gateway", "--check-ready"}}}
+			c.ReadinessProbe.PeriodSeconds = 2
 		}
 		return ctrl.SetControllerReference(inv, dep, r.Scheme)
 	})

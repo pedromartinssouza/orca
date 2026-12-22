@@ -33,6 +33,8 @@ spec:
         - --health-probe-bind-address=:8081
         - --gateway-image={{ .Values.gateway.image }}
         - --gateway-namespace={{ .Release.Namespace }}
+        - --gateway-e2-socket-dir={{ .Values.gateway.e2SocketDir }}
+        - --gateway-readiness-probe={{ .Values.gateway.readinessProbe }}
         {{- if .Values.leaderElection.enabled }}
         - --leader-elect
         {{- end }}

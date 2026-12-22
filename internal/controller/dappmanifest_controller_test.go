@@ -193,7 +193,8 @@ var _ = Describe("DappManifest Controller", func() {
 				}
 			}
 			reconciler = &DappManifestReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(),
-				GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system"}
+				GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system",
+				GatewayE2SocketDir: "/var/run/orca/e2"}
 
 			By("creating the DappManifest resource")
 			Expect(k8sClient.Create(ctx, newDappManifest(namespacedName))).To(Succeed())

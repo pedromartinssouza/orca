@@ -159,6 +159,23 @@ helm-package: helm-sync-crd ## Package the Helm chart into dist/. Requires helm 
 	mkdir -p dist
 	helm package charts/orca --destination dist/
 
+##@ Gateway
+
+# The Gateway builds and tests inside Docker, where asn1c is available.
+IMG_GATEWAY ?= orca-gateway:latest
+
+.PHONY: gateway-build
+gateway-build: ## Build the Gateway.
+	$(CONTAINER_TOOL) build --target build gateway
+
+.PHONY: gateway-test
+gateway-test: ## Run the Gateway tests.
+	$(CONTAINER_TOOL) build --progress=plain --target test gateway
+
+.PHONY: gateway-docker-build
+gateway-docker-build: ## Build docker image with the Gateway.
+	$(CONTAINER_TOOL) build -t ${IMG_GATEWAY} gateway
+
 ##@ Deployment
 
 ifndef ignore-not-found
