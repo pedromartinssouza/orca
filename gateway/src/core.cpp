@@ -118,6 +118,8 @@ actions core::on_hook_connected()
   actions out;
   connected   = true;
   ric_unknown = true;
+  // A new connection may face a restarted hook whose revisions start over.
+  confirmed_revision.reset();
   send(out, {});
   out.register_definition = std::move(out.modify_definition);
   out.modify_definition.reset();
@@ -137,7 +139,9 @@ actions core::on_hook_disconnected()
 actions core::on_result(uint8_t outcome, uint16_t revision)
 {
   actions out;
-  if (!in_flight) {
+  // Pending does not end the request: the hook sends another Result once the RIC answers (Time To Wait), or a Resynced
+  // after the next E2 Setup.
+  if (!in_flight || outcome == protocol::pending) {
     return out;
   }
   in_flight = false;
@@ -154,16 +158,15 @@ actions core::on_result(uint8_t outcome, uint16_t revision)
 actions core::on_resynced(uint16_t revision)
 {
   actions out;
-  // E2 Setup gave the RIC the hook's stored definition, the last one sent, unless it is the confirmed revision.
+  // E2 Setup gave the RIC the hook's stored definition, the last one sent, which ends the request in flight. The
+  // confirmed revision means the hook stored nothing newer, so the request in flight, if any, is still to come.
   if (confirmed_revision != revision) {
     confirmed          = sent;
     confirmed_revision = revision;
+    in_flight          = false;
+    ric_unknown        = false;
   }
   ric_known = true;
-  // With a request in flight, its own Result tells whether the hook stored it.
-  if (!in_flight) {
-    ric_unknown = false;
-  }
   step(out);
   return out;
 }

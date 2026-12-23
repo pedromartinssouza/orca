@@ -230,7 +230,8 @@ static void disconnect_with_modify_in_flight_recovers()
   CHECK(is(entry(a, 5), 1, true, true));
 }
 
-// A Register that waits for E2 is stored by the hook, so the Resynced after the E2 Setup makes the RIC content known.
+// A Register that waits for E2 is stored by the hook, so the Resynced after the E2 Setup ends it and makes the RIC
+// content known.
 static void resynced_after_pending_register()
 {
   core c;
@@ -241,6 +242,54 @@ static void resynced_after_pending_register()
   actions a = c.on_resynced(1);
   CHECK(a.write && a.write->entries.size() == 1);
   CHECK(is(entry(a, 5), 1, false, false));
+  // The request ended, so a late Result is ignored and the next change goes out at once.
+  CHECK(!c.on_result(protocol::rejected, 1).write);
+  c.on_setup_accepted(5, 1);
+  CHECK(c.on_subscribed(5, 1).modify_definition == def({{5, {1}}}));
+}
+
+// A RIC Time To Wait answers pending; the hook retries and sends the final Result later, with E2 up all along.
+static void register_pending_then_confirmed_while_e2_up()
+{
+  core c;
+  c.on_inventory(spec_of({5}), status_of({5}), "1");
+  c.on_started();
+  c.on_setup_accepted(5, 1);
+  CHECK(!c.on_subscribed(5, 1).modify_definition);
+  CHECK(c.on_hook_connected().register_definition == def({{5, {1}}}));
+  actions a = c.on_result(protocol::pending, 0);
+  CHECK(!a.write && !a.modify_definition);
+  // Still in flight: changes coalesce.
+  CHECK(!c.on_subscribed(5, 2).modify_definition);
+  a = c.on_result(protocol::confirmed, 1);
+  CHECK(is(entry(a, 5), 1, true, true));
+  CHECK(a.modify_definition == def({{5, {1, 2}}}));
+}
+
+static void withdraw_pending_then_confirmed_removes_entry()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  actions  a = c.on_inventory({}, {{5, 1, true, true}}, "7");
+  CHECK(a.modify_definition == def({}));
+  a = c.on_result(protocol::pending, rev);
+  CHECK(!a.write);
+  a = c.on_result(protocol::confirmed, rev + 1);
+  CHECK(a.write && a.write->entries.empty());
+}
+
+// A restarted hook may give the new RAN Function the revision the old one had: that must not revive the old content.
+static void revision_reset_on_reconnect()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  c.on_hook_disconnected();
+  c.on_gone(5);
+  CHECK(c.on_hook_connected().register_definition == def({}));
+  actions a = c.on_resynced(rev);
+  CHECK(!a.write || is(entry(a, 5), 1, false, false));
+  c.on_setup_accepted(5, 1);
+  CHECK(c.on_subscribed(5, 1).modify_definition == def({{5, {1}}}));
 }
 
 // Rule 2 while E2 is down: the RIC held the dApp at the last confirmation, so its entry waits for a revision without it.
@@ -402,6 +451,9 @@ int main()
   RUN(disconnect_with_modify_in_flight_recovers);
   RUN(withdraw_while_lost_waits_for_resync);
   RUN(resynced_after_pending_register);
+  RUN(register_pending_then_confirmed_while_e2_up);
+  RUN(withdraw_pending_then_confirmed_removes_entry);
+  RUN(revision_reset_on_reconnect);
   RUN(reset_on_start);
   RUN(one_of_two_times_out);
   RUN(resetup_keeps_advertisement);

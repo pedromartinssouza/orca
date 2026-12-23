@@ -8,8 +8,9 @@
 //   and is subscribed to at least one E3 RAN function. The listed content is the dApp ID, the generation it was accepted
 //   under and its functions.
 // - "sent" is the last definition sent in a Register or Modify. The hook stores it at once and gives it the next
-//   revision, so after a confirmed Result the RIC holds "sent". A rejected or pending Result leaves the RIC on what it
-//   held before. Each hook connection starts with a Register (on_hook_connected); Modify goes out only while connected.
+//   revision, so after a confirmed Result the RIC holds "sent". A rejected Result leaves the RIC on what it held before.
+//   A pending Result does not end the request: a later Result (after a RIC Time To Wait), a Resynced (after an E2
+//   Setup, which gives the RIC "sent") or a disconnection does. Each hook connection starts with a Register (on_hook_connected); Modify goes out only while connected.
 // - Until a Register or Modify is confirmed, the RIC content is unknown (it may still list a previous pod's dApps
 //   within the DU grace): nothing counts as advertised and no withdrawn entry is removed. After Lost nothing counts as
 //   advertised either, but entries the RIC held stay until a Resynced or confirmed revision without them.
@@ -32,11 +33,11 @@
 //   ended).
 // - A setup accepted under a generation that is no longer the spec generation, or for an ID no longer in the spec, is
 //   released at once.
-// - A rejected or pending Result is not retried with the same content: the next Modify goes out when the listed content
-//   changes again, or the RIC catches up through Resynced after an E2 Setup. Retrying after a RIC Time To Wait needs a
-//   timer and is left to the event loop.
-// - A Resynced with no request in flight makes the RIC content known: only the connection that owns the RAN Function
-//   receives it, and the hook stored the last request sent. With a request in flight its own Result decides.
+// - A rejected Result is not retried with the same content: the next Modify goes out when the listed content changes
+//   again, or the RIC catches up through Resynced after an E2 Setup.
+// - A Resynced with a revision other than the confirmed one makes "sent" confirmed and the RIC content known: only the
+//   connection that owns the RAN Function receives it, and the hook stored the last request sent. The confirmed
+//   revision is forgotten on each hook connection, so a restarted hook reusing a revision cannot revive old content.
 // - status_written lines travel inside the status_write, so the event loop logs them only if the write succeeds.
 #pragma once
 
@@ -96,7 +97,8 @@ public:
   actions on_hook_connected();
   // The connection ended: no Result comes for the request in flight.
   actions on_hook_disconnected();
-  // Result of the request in flight, a protocol::outcome value. Ignored with nothing in flight.
+  // Result of the request in flight, a protocol::outcome value. Ignored with nothing in flight. Pending keeps the request
+  // in flight.
   actions on_result(uint8_t outcome, uint16_t revision);
   actions on_resynced(uint16_t revision);
   actions on_lost();
