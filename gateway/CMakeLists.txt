@@ -28,15 +28,23 @@ add_library(hook_client STATIC src/hook_client.cpp)
 target_include_directories(hook_client PUBLIC src)
 target_link_libraries(hook_client PUBLIC e2sm_dapp_definition)
 
+add_library(core STATIC src/core.cpp)
+target_include_directories(core PUBLIC src)
+target_link_libraries(core PUBLIC e2sm_dapp_definition)
+
 add_executable(gateway src/main.cpp)
 target_link_libraries(gateway PRIVATE hook_client)
 
 add_executable(gateway_test test/gateway_test.cpp)
 target_link_libraries(gateway_test PRIVATE hook_client pthread)
 
-foreach(target e2sm_dapp_definition hook_client gateway gateway_test)
+add_executable(core_test test/core_test.cpp)
+target_link_libraries(core_test PRIVATE core)
+
+foreach(target e2sm_dapp_definition hook_client core gateway gateway_test core_test)
   target_compile_options(${target} PRIVATE -Wall -Wextra)
 endforeach()
 
 enable_testing()
 add_test(NAME gateway_test COMMAND gateway_test $<TARGET_FILE:gateway>)
+add_test(NAME core_test COMMAND core_test)
