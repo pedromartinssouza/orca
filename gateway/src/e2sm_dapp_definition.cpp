@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <set>
 
 // Returns a view of a constant, which the encoder only reads.
 static PrintableString_t printable(const char* text)
@@ -28,11 +30,17 @@ std::vector<uint8_t> encode_e2sm_dapp_ran_function_definition(const std::vector<
   msg.ranFunction_Name.ranFunction_Description = printable(e2sm_dapp_description);
 
   // The ASN.1 lists only point at these, which outlive the encoder call. Deques keep the addresses stable.
-  std::vector<const dapp_subscription*> sorted;
+  // Merge duplicate IDs, drop dApps without functions and keep within the ASN.1 limits (256 dApps, 64 functions each).
+  std::map<uint32_t, std::set<uint32_t>> sorted;
   for (const dapp_subscription& d : dapps) {
-    sorted.push_back(&d);
+    sorted[d.dapp_id].insert(d.e3_ran_functions.begin(), d.e3_ran_functions.end());
   }
-  std::sort(sorted.begin(), sorted.end(), [](auto* a, auto* b) { return a->dapp_id < b->dapp_id; });
+  for (auto it = sorted.begin(); it != sorted.end();) {
+    it = it->second.empty() ? sorted.erase(it) : std::next(it);
+  }
+  while (sorted.size() > 256) {
+    sorted.erase(std::prev(sorted.end()));
+  }
   std::deque<DAppE3Subscription_Item_t>    items;
   std::deque<SubscribedE3RANFunction_ID_t> functions;
 
@@ -40,10 +48,14 @@ std::vector<uint8_t> encode_e2sm_dapp_ran_function_definition(const std::vector<
   RANFunctionDefinition_Report_Item_t report_item = {};
   RANFunctionDefinition_Report_t      report      = {};
   if (!sorted.empty()) {
-    for (const dapp_subscription* d : sorted) {
+    for (const auto& [id, fns] : sorted) {
       DAppE3Subscription_Item_t& item = items.emplace_back();
-      item.dapp_id                    = d->dapp_id;
-      for (uint32_t f : d->e3_ran_functions) {
+      item.dapp_id                    = id;
+      size_t n                        = 0;
+      for (uint32_t f : fns) {
+        if (n++ == 64) {
+          break;
+        }
         ASN_SEQUENCE_ADD(&item.subscribed_e3_ran_functions.list, &functions.emplace_back(f));
       }
       ASN_SEQUENCE_ADD(&list.list, &item);

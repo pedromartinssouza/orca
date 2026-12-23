@@ -244,6 +244,22 @@ static void definition_lists_dapps()
   CHECK(encode_e2sm_dapp_ran_function_definition({}) == milestone1);
 }
 
+static void definition_skips_dapp_without_functions()
+{
+  const bytes valid = encode_e2sm_dapp_ran_function_definition({{3, {1}}});
+  CHECK(!valid.empty());
+  CHECK(encode_e2sm_dapp_ran_function_definition({{3, {1}}, {5, {}}}) == valid);
+  CHECK(encode_e2sm_dapp_ran_function_definition({{5, {}}}) == encode_e2sm_dapp_ran_function_definition({}));
+}
+
+static void definition_merges_duplicate_ids()
+{
+  const auto dapps = decoded_dapps(encode_e2sm_dapp_ran_function_definition({{3, {2, 1}}, {3, {2, 4}}, {1, {9}}}));
+  CHECK(dapps.size() == 2);
+  CHECK(dapps[0].dapp_id == 1 && dapps[0].e3_ran_functions == std::vector<uint32_t>({9}));
+  CHECK(dapps[1].dapp_id == 3 && dapps[1].e3_ran_functions == std::vector<uint32_t>({1, 2, 4}));
+}
+
 // A hook_client in this process, which talks to a fake hook.
 struct client_fixture {
   client_fixture() : hook(false)
@@ -452,6 +468,8 @@ int main(int argc, char** argv)
   test()
   RUN(definition_decodes);
   RUN(definition_lists_dapps);
+  RUN(definition_skips_dapp_without_functions);
+  RUN(definition_merges_duplicate_ids);
   RUN(hook_client_forwards_events);
   RUN(hook_client_sends_modify_and_subscribe);
   RUN(client_registers_and_handles_result);
