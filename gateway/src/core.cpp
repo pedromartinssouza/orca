@@ -113,14 +113,39 @@ actions core::on_gone(uint32_t id, bool timed_out)
   return out;
 }
 
+actions core::on_hook_connected()
+{
+  actions out;
+  connected   = true;
+  ric_unknown = true;
+  send(out, {});
+  out.register_definition = std::move(out.modify_definition);
+  out.modify_definition.reset();
+  step(out);
+  return out;
+}
+
+actions core::on_hook_disconnected()
+{
+  actions out;
+  connected = false;
+  in_flight = false;
+  step(out);
+  return out;
+}
+
 actions core::on_result(uint8_t outcome, uint16_t revision)
 {
   actions out;
+  if (!in_flight) {
+    return out;
+  }
   in_flight = false;
   if (outcome == protocol::confirmed) {
     confirmed          = sent;
     confirmed_revision = revision;
     ric_known          = true;
+    ric_unknown        = false;
   }
   step(out);
   return out;
@@ -135,6 +160,10 @@ actions core::on_resynced(uint16_t revision)
     confirmed_revision = revision;
   }
   ric_known = true;
+  // With a request in flight, its own Result tells whether the hook stored it.
+  if (!in_flight) {
+    ric_unknown = false;
+  }
   step(out);
   return out;
 }
@@ -171,7 +200,31 @@ std::string core::ric_state() const
   if (!ric_known) {
     return " reason=lost";
   }
+  if (ric_unknown) {
+    return " reason=unknown";
+  }
   return confirmed_revision ? " revision=" + std::to_string(*confirmed_revision) : " reason=start";
+}
+
+void core::send(actions& out, const dapp_list& previous)
+{
+  const dapp_list                want = wanted();
+  std::vector<dapp_subscription> dapps;
+  for (const auto& [id, l] : want) {
+    dapps.push_back({id, {l.fns.begin(), l.fns.end()}});
+    auto old = previous.find(id);
+    if (old == previous.end() || !(old->second == l)) {
+      out.log.push_back(dapp_line("advertise_sent", id) + " listed=true");
+    }
+  }
+  for (const auto& [id, l] : previous) {
+    if (want.count(id) == 0) {
+      out.log.push_back(dapp_line("advertise_sent", id) + " listed=false");
+    }
+  }
+  out.modify_definition = encode_e2sm_dapp_ran_function_definition(dapps);
+  sent                  = want;
+  in_flight             = true;
 }
 
 void core::step(actions& out)
@@ -180,26 +233,8 @@ void core::step(actions& out)
     return;
   }
 
-  const dapp_list want = wanted();
-  if (!in_flight && want != sent) {
-    std::vector<dapp_subscription> dapps;
-    for (const auto& [id, l] : want) {
-      dapps.push_back({id, {l.fns.begin(), l.fns.end()}});
-    }
-    for (const auto& [id, l] : want) {
-      auto old = sent.find(id);
-      if (old == sent.end() || !(old->second == l)) {
-        out.log.push_back(dapp_line("advertise_sent", id) + " listed=true");
-      }
-    }
-    for (const auto& [id, l] : sent) {
-      if (want.count(id) == 0) {
-        out.log.push_back(dapp_line("advertise_sent", id) + " listed=false");
-      }
-    }
-    out.modify_definition = encode_e2sm_dapp_ran_function_definition(dapps);
-    sent                  = want;
-    in_flight             = true;
+  if (connected && !in_flight && wanted() != sent) {
+    send(out, sent);
   }
 
   // The status the core stands for. Spec IDs first, then entries left over from IDs no longer in the spec.
@@ -210,11 +245,12 @@ void core::step(actions& out)
     next[id]  = {id,
                  e.generation,
                  s != sessions.end(),
-                 ric_known && held != confirmed.end() && held->second.generation == e.generation};
+                 ric_holds(id) && held->second.generation == e.generation};
   }
+  // The RIC may hold a withdrawn dApp while its content is unknown or E2 is down, so the entry stays (rule 2).
   for (const auto& [id, e] : written) {
-    if (spec.count(id) == 0 && (sent.count(id) != 0 || ric_lists(id))) {
-      next[id] = {id, e.generation, false, ric_lists(id)};
+    if (spec.count(id) == 0 && (ric_unknown || sent.count(id) != 0 || confirmed.count(id) != 0)) {
+      next[id] = {id, e.generation, false, ric_holds(id)};
     }
   }
   if (next == written) {

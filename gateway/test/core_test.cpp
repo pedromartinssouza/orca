@@ -57,12 +57,15 @@ static bool is(const status_entry* e, int64_t generation, bool registered, bool 
   return e != nullptr && e->generation == generation && e->registered == registered && e->advertised == advertised;
 }
 
-// A started core with the IDs in the spec and in the status (generation 1), and nothing accepted.
+// A started core with the IDs in the spec and in the status (generation 1), and nothing accepted. The hook is connected
+// and its Register confirmed at revision 1.
 static core started(const ids& list)
 {
   core c;
   c.on_inventory(spec_of(list), status_of(list), "1");
   c.on_started();
+  CHECK(c.on_hook_connected().register_definition == def({}));
+  c.on_result(protocol::confirmed, 1);
   return c;
 }
 
@@ -165,12 +168,94 @@ static void withdraw_cancels_add_in_flight()
 
 static void orphan_status_entry_removed()
 {
-  core c;
-  c.on_inventory(spec_of({5}), status_of({5, 9}), "3");
-  actions a = c.on_started();
+  core    c = started({5});
+  actions a = c.on_inventory(spec_of({5}), status_of({5, 9}), "3");
   CHECK(a.write && a.write->entries.size() == 1);
   CHECK(is(entry(a, 5), 1, false, false));
   CHECK(!a.modify_definition);
+}
+
+// At start the RIC may still list a previous pod's dApps, so an orphan stays until a Register without it is confirmed.
+static void orphan_kept_until_register_confirmed()
+{
+  core c;
+  c.on_inventory(spec_of({5}), {{5, 1, false, false}, {9, 1, true, true}}, "3");
+  actions a = c.on_started();
+  CHECK(is(entry(a, 9), 1, false, false));
+  a = c.on_hook_connected();
+  CHECK(a.register_definition == def({}) && !a.modify_definition && !a.write);
+  CHECK(!c.on_result(protocol::rejected, 0).write);
+  CHECK(!c.on_hook_connected().write);
+  a = c.on_result(protocol::confirmed, 1);
+  CHECK(a.write && a.write->entries.size() == 1);
+  CHECK(is(entry(a, 5), 1, false, false));
+}
+
+static void register_result_is_not_modify_confirmation()
+{
+  core c;
+  c.on_inventory(spec_of({5}), status_of({5}), "1");
+  c.on_started();
+  CHECK(c.on_hook_connected().register_definition == def({}));
+  c.on_setup_accepted(5, 1);
+  CHECK(!c.on_subscribed(5, 1).modify_definition);
+  actions a = c.on_result(protocol::confirmed, 1);
+  CHECK(a.modify_definition == def({{5, {1}}}));
+  CHECK(!a.write || is(entry(a, 5), 1, true, false));
+  a = c.on_result(protocol::confirmed, 2);
+  CHECK(is(entry(a, 5), 1, true, true));
+}
+
+static void disconnect_with_modify_in_flight_recovers()
+{
+  core c = started({5});
+  c.on_setup_accepted(5, 1);
+  CHECK(c.on_subscribed(5, 1).modify_definition);
+  actions a = c.on_hook_disconnected();
+  CHECK(!a.modify_definition);
+  // No Modify without a connection, and a late Result for nothing in flight is ignored.
+  CHECK(!c.on_subscribed(5, 2).modify_definition);
+  a = c.on_result(protocol::confirmed, 2);
+  CHECK(!a.write && !a.modify_definition);
+  a = c.on_hook_connected();
+  CHECK(a.register_definition == def({{5, {1, 2}}}) && !a.modify_definition);
+  a = c.on_result(protocol::confirmed, 1);
+  CHECK(is(entry(a, 5), 1, true, true));
+  CHECK(!a.modify_definition);
+  // After a reconnection nothing counts as advertised until the new Register is confirmed.
+  c.on_hook_disconnected();
+  a = c.on_hook_connected();
+  CHECK(is(entry(a, 5), 1, true, false));
+  a = c.on_result(protocol::confirmed, 2);
+  CHECK(is(entry(a, 5), 1, true, true));
+}
+
+// A Register that waits for E2 is stored by the hook, so the Resynced after the E2 Setup makes the RIC content known.
+static void resynced_after_pending_register()
+{
+  core c;
+  c.on_inventory(spec_of({5}), status_of({5, 9}), "1");
+  c.on_started();
+  c.on_hook_connected();
+  CHECK(!c.on_result(protocol::pending, 0).write);
+  actions a = c.on_resynced(1);
+  CHECK(a.write && a.write->entries.size() == 1);
+  CHECK(is(entry(a, 5), 1, false, false));
+}
+
+// Rule 2 while E2 is down: the RIC held the dApp at the last confirmation, so its entry waits for a revision without it.
+static void withdraw_while_lost_waits_for_resync()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  c.on_lost();
+  actions a = c.on_inventory({}, {{5, 1, true, false}}, "7");
+  CHECK(a.modify_definition == def({}));
+  CHECK(is(entry(a, 5), 1, false, false));
+  a = c.on_result(protocol::pending, rev);
+  CHECK(!a.write);
+  a = c.on_resynced(rev + 1);
+  CHECK(a.write && a.write->entries.empty());
 }
 
 static void reset_on_start()
@@ -255,6 +340,8 @@ static void writes_carry_resource_version()
   c.on_inventory(spec_of({5}), {}, "41");
   actions a = c.on_started();
   CHECK(a.write && a.write->based_on_resource_version == "41");
+  c.on_hook_connected();
+  c.on_result(protocol::confirmed, 1);
   a = c.on_setup_accepted(5, 1);
   CHECK(a.write && a.write->based_on_resource_version == "41");
   c.on_subscribed(5, 1);
@@ -310,6 +397,11 @@ int main()
   RUN(withdraw_on_spec_removal);
   RUN(withdraw_cancels_add_in_flight);
   RUN(orphan_status_entry_removed);
+  RUN(orphan_kept_until_register_confirmed);
+  RUN(register_result_is_not_modify_confirmation);
+  RUN(disconnect_with_modify_in_flight_recovers);
+  RUN(withdraw_while_lost_waits_for_resync);
+  RUN(resynced_after_pending_register);
   RUN(reset_on_start);
   RUN(one_of_two_times_out);
   RUN(resetup_keeps_advertisement);

@@ -7,12 +7,17 @@
 // - A dApp is listed when it is in the spec, has a session accepted for its current spec generation that has not ended,
 //   and is subscribed to at least one E3 RAN function. The listed content is the dApp ID, the generation it was accepted
 //   under and its functions.
-// - "sent" is the last definition sent in a Modify. The hook stores it at once and gives it the next revision, so after
-//   a confirmed Result the RIC holds "sent". A rejected or pending Result leaves the RIC on what it held before.
+// - "sent" is the last definition sent in a Register or Modify. The hook stores it at once and gives it the next
+//   revision, so after a confirmed Result the RIC holds "sent". A rejected or pending Result leaves the RIC on what it
+//   held before. Each hook connection starts with a Register (on_hook_connected); Modify goes out only while connected.
+// - Until a Register or Modify is confirmed, the RIC content is unknown (it may still list a previous pod's dApps
+//   within the DU grace): nothing counts as advertised and no withdrawn entry is removed. After Lost nothing counts as
+//   advertised either, but entries the RIC held stay until a Resynced or confirmed revision without them.
 // - At most one Modify is in flight. Changes during the flight wait for its Result and then go out as one Modify.
 // - The status reports, for each spec ID, the spec generation, registered (a session for that generation) and advertised
 //   (the RIC holds the dApp under that generation, known from a confirmed Result or a Resynced). A status entry whose ID
-//   left the spec stays, with registered false, until neither "sent" nor the RIC lists it (rules 2 and 3).
+//   left the spec stays, with registered false, until neither "sent" nor the last confirmed content lists it and the
+//   RIC content is known (rules 2 and 3).
 // - Nothing is sent or written before on_started. on_started acts on the inventory seen so far, so its first write sets
 //   registered and advertised to false on every entry (rule 5).
 //
@@ -30,6 +35,8 @@
 // - A rejected or pending Result is not retried with the same content: the next Modify goes out when the listed content
 //   changes again, or the RIC catches up through Resynced after an E2 Setup. Retrying after a RIC Time To Wait needs a
 //   timer and is left to the event loop.
+// - A Resynced with no request in flight makes the RIC content known: only the connection that owns the RAN Function
+//   receives it, and the hook stored the last request sent. With a request in flight its own Result decides.
 // - status_written lines travel inside the status_write, so the event loop logs them only if the write succeeds.
 #pragma once
 
@@ -68,6 +75,7 @@ struct status_write {
 struct actions {
   std::optional<status_write>         write;
   std::optional<std::vector<uint8_t>> modify_definition;
+  std::optional<std::vector<uint8_t>> register_definition; // only from on_hook_connected
   std::vector<uint32_t>               release_dapps;
   std::vector<std::string>            log;
 };
@@ -84,7 +92,11 @@ public:
   actions on_unsubscribed(uint32_t id, uint32_t fn);
   // The session ended: heartbeat timeout or release by the dApp.
   actions on_gone(uint32_t id, bool timed_out = false);
-  // Hook events, protocol::outcome values.
+  // A new connection to the hook. Returns the Register definition, which becomes the request in flight.
+  actions on_hook_connected();
+  // The connection ended: no Result comes for the request in flight.
+  actions on_hook_disconnected();
+  // Result of the request in flight, a protocol::outcome value. Ignored with nothing in flight.
   actions on_result(uint8_t outcome, uint16_t revision);
   actions on_resynced(uint16_t revision);
   actions on_lost();
@@ -108,7 +120,9 @@ private:
   void      step(actions& out);
   dapp_list wanted() const;
   std::string ric_state() const; // log suffix: what the RIC holds
-  bool      ric_lists(uint32_t id) const { return ric_known && confirmed.count(id) != 0; }
+  void      send(actions& out, const dapp_list& previous); // sends wanted() as the request in flight
+  // True if the RIC is known to hold the dApp now.
+  bool ric_holds(uint32_t id) const { return ric_known && !ric_unknown && confirmed.count(id) != 0; }
 
   bool                                   started = false;
   std::map<uint32_t, spec_entry>         spec;
@@ -119,6 +133,9 @@ private:
   dapp_list                              sent;      // content of the last Modify
   dapp_list                              confirmed; // content the RIC holds at confirmed_revision
   std::optional<uint16_t>                confirmed_revision;
-  bool                                   ric_known = true; // false between Lost and the next Resynced or confirmation
-  bool                                   in_flight = false;
+  bool ric_known   = true;  // false between Lost and the next Resynced or confirmation (E2 down)
+  bool ric_unknown = true;  // the RIC may hold content not known here: from the start or a hook connection until the
+                            // Register's confirmation (an old pod's dApps, for example)
+  bool connected   = false; // to the hook
+  bool in_flight   = false; // a Register or Modify waits for its Result
 };
