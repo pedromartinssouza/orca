@@ -24,13 +24,17 @@ add_library(e2sm_dapp_definition STATIC src/e2sm_dapp_definition.cpp)
 target_include_directories(e2sm_dapp_definition PUBLIC src)
 target_link_libraries(e2sm_dapp_definition PUBLIC e2sm_dapp_asn1)
 
-add_executable(gateway src/main.cpp src/e2_client.cpp)
-target_link_libraries(gateway PRIVATE e2sm_dapp_definition)
+add_library(hook_client STATIC src/hook_client.cpp)
+target_include_directories(hook_client PUBLIC src)
+target_link_libraries(hook_client PUBLIC e2sm_dapp_definition)
+
+add_executable(gateway src/main.cpp)
+target_link_libraries(gateway PRIVATE hook_client)
 
 add_executable(gateway_test test/gateway_test.cpp)
-target_link_libraries(gateway_test PRIVATE e2sm_dapp_definition)
+target_link_libraries(gateway_test PRIVATE hook_client pthread)
 
-foreach(target e2sm_dapp_definition gateway gateway_test)
+foreach(target e2sm_dapp_definition hook_client gateway gateway_test)
   target_compile_options(${target} PRIVATE -Wall -Wextra)
 endforeach()
 
