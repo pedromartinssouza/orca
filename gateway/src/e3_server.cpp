@@ -84,6 +84,10 @@ e3_server::e3_server(std::string                                                
         if (event == libe3::DAppEvent::UNSUBSCRIBED && on_setup_thread) {
           return;
         }
+        // libe3 accepts subscriptions to functions that do not exist. The RIC must not see those.
+        if (event == libe3::DAppEvent::SUBSCRIBED && function != du_metrics_function) {
+          return;
+        }
         on_event(event, dapp_id, function);
       });
 }

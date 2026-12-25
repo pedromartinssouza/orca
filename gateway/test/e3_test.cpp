@@ -189,6 +189,66 @@ static void restarted_dapp_stays_advertised()
   CHECK(f.hook.inventory.status_becomes(5, 1, true, true));
 }
 
+// A restarted dApp that does not subscribe again must not stay listed under the subscriptions of its old session.
+static void restarted_dapp_without_subscription_is_withdrawn()
+{
+  setenv("GATEWAY_HEARTBEAT_TIMEOUT_MS", "1500", 1);
+  fixture f;
+  unsetenv("GATEWAY_HEARTBEAT_TIMEOUT_MS");
+  auto d = f.advertise();
+  d.reset();
+  d = std::make_unique<dapp>("tok");
+  CHECK(d->is_setup());
+  CHECK(f.quiet(500ms)); // the old session was replaced, not timed out
+  f.hook.expect(modify_frame({}));
+  f.hook.send(confirmed_at(3));
+  CHECK(f.hook.inventory.status_becomes(5, 1, true, false));
+  CHECK(d->is_setup());
+}
+
+static void unknown_function_is_not_advertised()
+{
+  fixture f;
+  dapp    d("tok");
+  d.agent->subscribe(77, {1}, {});
+  CHECK(f.quiet(500ms));
+  CHECK(f.hook.inventory.status_becomes(5, 1, true, false));
+}
+
+// The heartbeats do not depend on Kubernetes, so neither does the withdrawal.
+static void hung_api_server_does_not_delay_withdrawal()
+{
+  setenv("GATEWAY_HEARTBEAT_TIMEOUT_MS", "500", 1);
+  fixture f;
+  unsetenv("GATEWAY_HEARTBEAT_TIMEOUT_MS");
+  auto d                       = f.advertise();
+  f.hook.inventory.hang_writes = true;
+  f.hook.send(lost); // causes a status write
+  std::this_thread::sleep_for(100ms);
+  const auto start = sys_clock::now();
+  d.reset();
+  f.hook.expect(modify_frame({}));
+  CHECK(sys_clock::now() - start < 1500ms);
+  // The status catches up once the API server answers.
+  f.hook.inventory.hang_writes = false;
+  f.hook.send(confirmed_at(3));
+  CHECK(f.hook.inventory.status_becomes(5, 1, false, false));
+}
+
+// Changes that wait behind a hung status write must not go out before the Register of a new hook connection.
+static void hook_reconnect_during_hung_write()
+{
+  fixture f;
+  CHECK(f.hook.inventory.status_becomes(5, 1, false, false));
+  f.hook.inventory.hang_writes = true;
+  dapp d("tok");
+  CHECK(d.is_setup());
+  d.subscribe();
+  std::this_thread::sleep_for(500ms);
+  shutdown(f.hook.conn, SHUT_RDWR);
+  f.hook.expect_registration({{5, {1}}});
+}
+
 static void token_rotation_releases_dapp()
 {
   fixture f;
@@ -215,6 +275,19 @@ static void e2_node_id_is_written()
 {
   fixture f;
   CHECK(eventually([&] { return f.hook.inventory.status().value("e2NodeId", "") == "du"; }));
+}
+
+// The Hello arrives while a write without the ID runs, and the watch event of that write comes before its answer.
+static void e2_node_id_is_written_after_a_running_write()
+{
+  fake_hook hook(false);
+  hook.inventory.late_replies = true;
+  hook.inventory.set_spec(spec(5, tok_hash));
+  hook.pid = start_gateway();
+  hook.accept_gateway();
+  CHECK(hook.inventory.status_becomes(5, 1, false, false));
+  hook.send(hello);
+  CHECK(eventually([&] { return hook.inventory.status().value("e2NodeId", "") == "du"; }));
 }
 
 // Rule 5: what the previous Gateway wrote must be reset before this one is ready.
@@ -275,9 +348,14 @@ int main(int argc, char** argv)
   RUN(du_metrics_reach_dapp);
   RUN(dapp_killed_is_withdrawn);
   RUN(restarted_dapp_stays_advertised);
+  RUN(restarted_dapp_without_subscription_is_withdrawn);
+  RUN(unknown_function_is_not_advertised);
+  RUN(hung_api_server_does_not_delay_withdrawal);
+  RUN(hook_reconnect_during_hung_write);
   RUN(token_rotation_releases_dapp);
   RUN(hook_reconnect_registers_live_dapps);
   RUN(e2_node_id_is_written);
+  RUN(e2_node_id_is_written_after_a_running_write);
   RUN(not_ready_before_reset);
   RUN(state_changes_are_logged);
   std::fprintf(stderr, "e3 tests passed\n");

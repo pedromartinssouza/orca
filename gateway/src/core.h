@@ -10,7 +10,11 @@
 // - "sent" is the last definition sent in a Register or Modify. The hook stores it at once and gives it the next
 //   revision, so after a confirmed Result the RIC holds "sent". A rejected Result leaves the RIC on what it held before.
 //   A pending Result does not end the request: a later Result (after a RIC Time To Wait), a Resynced (after an E2
-//   Setup, which gives the RIC "sent") or a disconnection does. Each hook connection starts with a Register (on_hook_connected); Modify goes out only while connected.
+//   Setup, which gives the RIC "sent") or a disconnection does. Each hook connection starts with a Register
+//   (on_hook_connected); Modify goes out only while connected.
+// - A confirmed Result is not always the answer to the request in flight: after an E2 Setup the hook reports the revision
+//   the RIC holds, which may cross a Modify on the socket. So the core counts revisions as the hook does and credits
+//   "sent" only at its own revision. A confirmed Result and a Resynced say the same and share that rule.
 // - Until a Register or Modify is confirmed, the RIC content is unknown (it may still list a previous pod's dApps
 //   within the DU grace): nothing counts as advertised and no withdrawn entry is removed. After Lost nothing counts as
 //   advertised either, but entries the RIC held stay until a Resynced or confirmed revision without them.
@@ -28,16 +32,18 @@
 //   retries.
 // - A new setup for a dApp that already has a session under the same generation keeps its functions until the new
 //   session subscribes for the first time, and then starts from that function. The RIC list does not flap when a dApp
-//   reconnects before its old session times out.
+//   reconnects before its old session times out. If the new session does not subscribe within the heartbeat timeout, the
+//   old functions go (on_setup_expired): by then the old session would have timed out too.
 // - Subscription events for a dApp without a current session are ignored (libe3 may deliver them after the session
 //   ended).
 // - A setup accepted under a generation that is no longer the spec generation, or for an ID no longer in the spec, is
 //   released at once.
 // - A rejected Result is not retried with the same content: the next Modify goes out when the listed content changes
 //   again, or the RIC catches up through Resynced after an E2 Setup.
-// - A Resynced with a revision other than the confirmed one makes "sent" confirmed and the RIC content known: only the
-//   connection that owns the RAN Function receives it, and the hook stored the last request sent. The confirmed
-//   revision is forgotten on each hook connection, so a restarted hook reusing a revision cannot revive old content.
+// - Revisions are forgotten on each hook connection, so a restarted hook reusing a revision cannot revive old content.
+//   The first confirmation then sets the count. If an update of the previous connection was still running, that first
+//   confirmation is its answer, not the Register's, and "sent" is credited early, until the next confirmation. Closing
+//   that gap needs the hook to report the stored revision.
 // - status_written lines travel inside the status_write, so the event loop logs them only if the write succeeds.
 #pragma once
 
@@ -79,6 +85,7 @@ struct actions {
   std::optional<std::vector<uint8_t>> register_definition; // only from on_hook_connected
   std::vector<uint32_t>               release_dapps;
   std::vector<std::string>            log;
+  std::optional<uint64_t>             expire_setup; // call on_setup_expired with it after the heartbeat timeout
 };
 
 class core
@@ -89,6 +96,8 @@ public:
   // Returns the dApp ID of the token and its spec generation, or nullopt to reject the setup.
   std::optional<uint32_t> validate_setup(const std::string& token_sha256_hex, int64_t& generation_out) const;
   actions on_setup_accepted(uint32_t id, int64_t generation);
+  // The heartbeat timeout has passed since the setup that returned this expire_setup.
+  actions on_setup_expired(uint64_t setup);
   actions on_subscribed(uint32_t id, uint32_t fn);
   actions on_unsubscribed(uint32_t id, uint32_t fn);
   // The session ended: heartbeat timeout or release by the dApp.
@@ -97,8 +106,7 @@ public:
   actions on_hook_connected();
   // The connection ended: no Result comes for the request in flight.
   actions on_hook_disconnected();
-  // Result of the request in flight, a protocol::outcome value. Ignored with nothing in flight. Pending keeps the request
-  // in flight.
+  // Result for the RAN Function, a protocol::outcome value. Pending keeps the request in flight.
   actions on_result(uint8_t outcome, uint16_t revision);
   actions on_resynced(uint16_t revision);
   actions on_lost();
@@ -117,9 +125,11 @@ private:
     int64_t            generation = 0;
     std::set<uint32_t> fns;
     bool               replace_fns = false; // the next subscription starts a new function set
+    uint64_t           setup       = 0;     // number of the setup that replaced the previous session
   };
 
   void      step(actions& out);
+  void      ric_has(uint16_t revision); // the RIC confirmed this revision
   dapp_list wanted() const;
   std::string ric_state() const; // log suffix: what the RIC holds
   void      send(actions& out, const dapp_list& previous); // sends wanted() as the request in flight
@@ -135,6 +145,8 @@ private:
   dapp_list                              sent;      // content of the last Modify
   dapp_list                              confirmed; // content the RIC holds at confirmed_revision
   std::optional<uint16_t>                confirmed_revision;
+  std::optional<uint16_t>                sent_revision; // the hook's revision of "sent", if known
+  uint64_t                               setups = 0;
   bool ric_known   = true;  // false between Lost and the next Resynced or confirmation (E2 down)
   bool ric_unknown = true;  // the RIC may hold content not known here: from the start or a hook connection until the
                             // Register's confirmation (an old pod's dApps, for example)

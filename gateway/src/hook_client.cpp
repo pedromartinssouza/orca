@@ -47,25 +47,32 @@ void hook_client::stop()
   wake.notify_all();
 }
 
-bool hook_client::send_frame(const std::vector<uint8_t>& frame)
+uint64_t hook_client::connection()
 {
   std::lock_guard<std::mutex> lock(mutex);
-  return fd >= 0 && send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(frame.size());
+  return serial;
 }
 
-bool hook_client::send_register(const std::vector<uint8_t>& definition)
+bool hook_client::send_frame(uint64_t connection, const std::vector<uint8_t>& frame)
 {
-  return send_frame(protocol::encode_register(e2sm_dapp_oid, definition));
+  std::lock_guard<std::mutex> lock(mutex);
+  return fd >= 0 && connection == serial &&
+         send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(frame.size());
 }
 
-bool hook_client::send_modify(uint16_t ran_function_id, const std::vector<uint8_t>& definition)
+bool hook_client::send_register(uint64_t connection, const std::vector<uint8_t>& definition)
 {
-  return send_frame(protocol::encode_modify(ran_function_id, definition));
+  return send_frame(connection, protocol::encode_register(e2sm_dapp_oid, definition));
 }
 
-bool hook_client::send_subscribe(uint8_t stream)
+bool hook_client::send_modify(uint64_t connection, uint16_t ran_function_id, const std::vector<uint8_t>& definition)
 {
-  return send_frame(protocol::encode_subscribe(stream));
+  return send_frame(connection, protocol::encode_modify(ran_function_id, definition));
+}
+
+bool hook_client::send_subscribe(uint64_t connection, uint8_t stream)
+{
+  return send_frame(connection, protocol::encode_subscribe(stream));
 }
 
 void hook_client::set_silence_limit(unsigned seconds)
@@ -170,6 +177,7 @@ void hook_client::run()
           return;
         }
         fd = conn;
+        ++serial;
         silence_deadline.reset();
       }
       if (serve(conn)) {

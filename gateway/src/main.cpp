@@ -96,7 +96,10 @@ namespace {
 class event_loop
 {
 public:
-  event_loop(kube_inventory& kube_) : kube(kube_) {}
+  event_loop(kube_inventory& kube_, std::chrono::milliseconds heartbeat_timeout_) :
+    kube(kube_), heartbeat_timeout(heartbeat_timeout_)
+  {
+  }
 
   hook_client* hook = nullptr;
   e3_server*   e3   = nullptr;
@@ -108,8 +111,6 @@ public:
     wake.notify_one();
   }
 
-  // ponytail: status writes block the loop, for up to 5 s if the API server hangs. A writer thread fixes that if it
-  // delays withdrawals in practice.
   [[noreturn]] void run()
   {
     for (;;) {
@@ -117,8 +118,13 @@ public:
       {
         std::unique_lock<std::mutex> lock(queue_mutex);
         auto                         some = [this] { return !queue.empty(); };
-        if (reread_at) {
-          wake.wait_until(lock, *reread_at, some);
+        // Setups expire in order, because all wait equally long.
+        std::optional<clock::time_point> until = api_busy ? std::nullopt : reread_at;
+        if (!expiries.empty() && (!until || expiries.front().first < *until)) {
+          until = expiries.front().first;
+        }
+        if (until) {
+          wake.wait_until(lock, *until, some);
         } else {
           wake.wait(lock, some);
         }
@@ -130,9 +136,12 @@ public:
       if (event) {
         event();
       }
-      if (reread_at && clock::now() >= *reread_at) {
-        reread();
+      if (!expiries.empty() && clock::now() >= expiries.front().first) {
+        const uint64_t setup = expiries.front().second;
+        expiries.pop_front();
+        apply(&core::on_setup_expired, setup);
       }
+      call_api();
     }
   }
 
@@ -158,7 +167,10 @@ public:
 
   void on_inventory(std::optional<inventory_snapshot> i)
   {
+    // A read that is still running may return something older.
     reread_at.reset();
+    reading = false;
+    next_write.reset();
     inventory = std::move(i);
     actions a;
     {
@@ -185,11 +197,12 @@ public:
     }
   }
 
-  void on_hello(std::string node)
+  void on_hello(std::string node, uint64_t connection_)
   {
     e2_node_id = std::move(node);
+    connection = connection_;
     apply(&core::on_hook_connected);
-    hook->send_subscribe(protocol::du_metrics_stream);
+    hook->send_subscribe(connection, protocol::du_metrics_stream);
     write_node_id();
   }
 
@@ -202,62 +215,98 @@ public:
 private:
   using clock = std::chrono::steady_clock;
 
+  struct pending_write {
+    status_write status;
+    bool         from_core; // false if it only adds e2NodeId
+  };
+
   void carry_out(const actions& a)
   {
     for (const auto& line : a.log) {
       log_line(line);
     }
-    // The hook goes first: a withdrawal must not wait for the API server.
     if (a.register_definition) {
-      hook->send_register(*a.register_definition);
+      hook->send_register(connection, *a.register_definition);
     }
     if (a.modify_definition) {
-      hook->send_modify(e2sm_dapp_ran_function_id, *a.modify_definition);
+      hook->send_modify(connection, e2sm_dapp_ran_function_id, *a.modify_definition);
     }
     for (uint32_t id : a.release_dapps) {
       e3->release(id);
     }
+    if (a.expire_setup) {
+      expiries.emplace_back(clock::now() + heartbeat_timeout, *a.expire_setup);
+    }
     if (a.write) {
-      write(*a.write);
+      next_write = pending_write{*a.write, true};
     }
   }
 
-  void write(const status_write& w)
+  // Starts the next call to the API server, if one is due and none runs. Calls run on their own thread, one at a time,
+  // because a hung API server must not delay a withdrawal.
+  void call_api()
   {
-    switch (kube.patch_status(w, e2_node_id.empty() ? std::nullopt : std::optional<std::string>(e2_node_id))) {
-      case write_result::ok:
-        for (const auto& line : w.log) {
-          log_line(line);
-        }
-        if (started) {
-          reset_done = true;
-          update_state();
-        }
-        break;
-      case write_result::conflict:
-        reread_at = clock::now();
-        break;
-      case write_result::error:
-        // The core takes its write for done, so it must see the real status to repeat it.
-        reread_at = clock::now() + std::chrono::seconds(1);
-        break;
+    if (api_busy) {
+      return;
+    }
+    if (reread_at) {
+      if (clock::now() < *reread_at) {
+        return;
+      }
+      reread_at.reset();
+      api_busy = true;
+      reading  = true;
+      std::thread([this] { post([this, i = kube.get()] { on_read(i); }); }).detach();
+    } else if (next_write) {
+      api_busy = true;
+      std::thread([this, w = std::move(*next_write), node = e2_node_id] {
+        const write_result r = kube.patch_status(w.status, node.empty() ? std::nullopt : std::optional<std::string>(node));
+        post([this, w, r] { on_written(w, r); });
+      }).detach();
+      next_write.reset();
     }
   }
 
-  // Writes status.e2NodeId if it is the only thing that differs. The entries are the ones just read, unchanged.
-  void write_node_id()
+  void on_written(const pending_write& w, write_result result)
   {
-    if (inventory && !e2_node_id.empty() && inventory->e2_node_id != e2_node_id) {
-      write({inventory->status, inventory->resource_version, {}});
+    api_busy = false;
+    if (result == write_result::ok) {
+      for (const auto& line : w.status.log) {
+        log_line(line);
+      }
+      if (w.from_core) {
+        reset_done = true;
+        update_state();
+        write_node_id(); // the Hello may have come after this write started
+      }
+      return;
     }
+    // The core takes its writes for done, so it must see the real status to repeat them.
+    next_write.reset();
+    reread_at = clock::now() + std::chrono::seconds(result == write_result::conflict ? 0 : 1);
   }
 
-  void reread()
+  void on_read(const std::optional<inventory_snapshot>& i)
   {
-    if (auto i = kube.get()) {
-      on_inventory(std::move(i));
+    api_busy = false;
+    if (!reading) {
+      return; // the watch was faster
+    }
+    reading = false;
+    if (i) {
+      on_inventory(i);
     } else {
       reread_at = clock::now() + std::chrono::seconds(1);
+    }
+  }
+
+  // Writes status.e2NodeId if it is the only thing that differs. The entries are the ones just read, unchanged. Any
+  // other write carries the ID too, and the change it causes leads back here.
+  void write_node_id()
+  {
+    if (!api_busy && !reread_at && !next_write && inventory && !e2_node_id.empty() &&
+        inventory->e2_node_id != e2_node_id) {
+      next_write = pending_write{{inventory->status, inventory->resource_version, {}}, false};
     }
   }
 
@@ -265,6 +314,7 @@ private:
   void update_state() { set_state(reset_done ? hook_state : "resetting"); }
 
   kube_inventory&                         kube;
+  const std::chrono::milliseconds         heartbeat_timeout;
   std::mutex                              queue_mutex;
   std::condition_variable                 wake;
   std::deque<std::function<void()>>       queue;
@@ -273,9 +323,14 @@ private:
   std::optional<inventory_snapshot>       inventory; // as last read
   std::optional<clock::time_point>        reread_at; // set after a failed write
   std::string                             e2_node_id;
+  uint64_t                                connection = 0; // hook connection the core knows of
   std::string                             hook_state = "disconnected";
   bool                                    started    = false;
   bool                                    reset_done = false;
+  bool                                    api_busy   = false; // a call to the API server runs
+  bool                                    reading    = false; // that call reads the inventory, and its answer counts
+  std::optional<pending_write>            next_write;         // the latest one replaces those that did not start
+  std::deque<std::pair<clock::time_point, uint64_t>> expiries; // for core::on_setup_expired
 };
 
 } // namespace
@@ -317,7 +372,7 @@ int main(int argc, char** argv)
 
   static const std::string account = "/var/run/secrets/kubernetes.io/serviceaccount";
   kube_inventory kube(env("GATEWAY_API_SERVER", "https://kubernetes.default.svc"), account + "/token", account + "/ca.crt", node);
-  event_loop     loop(kube);
+  event_loop     loop(kube, std::chrono::milliseconds(heartbeat_timeout_ms));
 
   // Generation the validator accepted each dApp under. Only the setup thread of libe3 uses it.
   std::map<uint32_t, int64_t> generations;
@@ -359,7 +414,7 @@ int main(int argc, char** argv)
   hook_events  events;
   events.on_hello = [&](std::string e2_node, bool e2_up) {
     std::fprintf(stderr, "Hello from E2 Node %s, E2 %s\n", e2_node.c_str(), e2_up ? "up" : "down");
-    loop.post([&loop, e2_node] { loop.on_hello(e2_node); });
+    loop.post([&loop, e2_node, c = hook->connection()] { loop.on_hello(e2_node, c); });
   };
   events.on_result = [&](uint16_t id, uint8_t outcome, uint16_t revision, uint8_t reason) {
     static const char* const states[] = {"confirmed", "rejected", "pending"};

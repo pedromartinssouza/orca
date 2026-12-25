@@ -17,6 +17,10 @@ public:
 
   // While set, status patches get a 500.
   std::atomic<bool> refuse_writes{false};
+  // While set, the answer to a status patch comes long after its watch event.
+  std::atomic<bool> late_replies{false};
+  // While set, status patches get no answer.
+  std::atomic<bool> hang_writes{false};
 
   void set_spec(json entries) { change("spec", std::move(entries)); }
   void set_status(json entries) { change("status", std::move(entries)); }
@@ -59,6 +63,11 @@ private:
     std::unique_lock<std::mutex> lock(mutex);
     if (r.method == "PATCH") {
       const json patch = json::parse(r.body);
+      while (hang_writes && !stopped) {
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        lock.lock();
+      }
       if (refuse_writes) {
         return fake_api_server::reply(fd, 500, "{}");
       }
@@ -71,6 +80,11 @@ private:
       if (next != object) {
         object = std::move(next);
         bump();
+      }
+      if (late_replies) {
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        lock.lock();
       }
       return fake_api_server::reply(fd, 200, object.dump());
     }

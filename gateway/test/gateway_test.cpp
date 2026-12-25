@@ -178,13 +178,34 @@ static void hook_client_sends_modify_and_subscribe()
 {
   client_fixture f;
   f.hook.send(hello);
-  CHECK(f.client->send_modify(255, {9, 8}));
+  f.expected = 1;
+  f.seen();
+  const uint64_t conn = f.client->connection();
+  CHECK(f.client->send_modify(conn, 255, {9, 8}));
   f.hook.expect({0, 0, 0, 10, 1, 3, 0, 255, 0, 0, 0, 2, 9, 8});
-  CHECK(f.client->send_subscribe(1));
+  CHECK(f.client->send_subscribe(conn, 1));
   f.hook.expect({0, 0, 0, 3, 1, 8, 1});
-  CHECK(f.client->send_register({5}));
+  CHECK(f.client->send_register(conn, {5}));
   f.hook.expect(bytes{0, 0, 0, 36, 1, 2, 0, 27, '1', '.', '3', '.', '6', '.', '1', '.', '4', '.', '1', '.', '5', '3', '1',
                       '4', '8', '.', '1', '.', '1', '.', '2', '5', '5', '.', '3', 0, 0, 0, 1, 5});
+}
+
+// A frame decided on before a reconnection must not reach the new connection.
+static void frames_for_an_old_connection_are_dropped()
+{
+  client_fixture f;
+  f.hook.send(hello);
+  f.expected = 1;
+  f.seen();
+  const uint64_t old = f.client->connection();
+  shutdown(f.hook.conn, SHUT_RDWR);
+  f.hook.accept_gateway();
+  f.hook.send(hello);
+  f.expected = 3;
+  CHECK(f.seen().back() == "hello du up");
+  CHECK(!f.client->send_modify(old, 255, {9, 8}));
+  CHECK(f.client->send_subscribe(f.client->connection(), 1));
+  f.hook.expect({0, 0, 0, 3, 1, 8, 1});
 }
 
 // The metrics keep arriving after the RIC rejected the RAN Function, and must not hide that nothing else does.
@@ -346,6 +367,7 @@ int main(int argc, char** argv)
   RUN(definition_merges_duplicate_ids);
   RUN(hook_client_forwards_events);
   RUN(hook_client_sends_modify_and_subscribe);
+  RUN(frames_for_an_old_connection_are_dropped);
   RUN(silence_limit_ignores_data);
   RUN(prepare_ipc_dir_hands_the_directory_over);
   RUN(client_registers_and_handles_result);

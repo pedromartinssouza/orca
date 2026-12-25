@@ -2,6 +2,9 @@
 #include "e2sm_dapp_definition.h"
 #include "protocol.h"
 
+// Revisions go from 1 to max_revision and start over, as in the hook.
+static constexpr unsigned max_revision = 4095;
+
 static std::string dapp_line(const char* event, uint32_t id)
 {
   return std::string("event=") + event + " dapp=" + std::to_string(id);
@@ -64,10 +67,26 @@ actions core::on_setup_accepted(uint32_t id, int64_t generation)
   auto it = sessions.find(id);
   if (it != sessions.end() && it->second.generation == generation) {
     it->second.replace_fns = true;
+    it->second.setup       = ++setups;
+    out.expire_setup       = setups;
   } else {
-    sessions[id] = {generation, {}, false};
+    sessions[id] = {generation, {}, false, 0};
   }
   out.log.push_back(dapp_line("setup_accepted", id) + " generation=" + std::to_string(generation));
+  step(out);
+  return out;
+}
+
+actions core::on_setup_expired(uint64_t setup)
+{
+  actions out;
+  for (auto& [id, s] : sessions) {
+    if (s.setup == setup && s.replace_fns) {
+      s.fns.clear();
+      s.replace_fns = false;
+      out.log.push_back(dapp_line("subscription_expired", id));
+    }
+  }
   step(out);
   return out;
 }
@@ -120,6 +139,7 @@ actions core::on_hook_connected()
   ric_unknown = true;
   // A new connection may face a restarted hook whose revisions start over.
   confirmed_revision.reset();
+  sent_revision.reset();
   send(out, {});
   out.register_definition = std::move(out.modify_definition);
   out.modify_definition.reset();
@@ -141,15 +161,15 @@ actions core::on_result(uint8_t outcome, uint16_t revision)
   actions out;
   // Pending does not end the request: the hook sends another Result once the RIC answers (Time To Wait), or a Resynced
   // after the next E2 Setup.
-  if (!in_flight || outcome == protocol::pending) {
+  if (!connected || outcome == protocol::pending) {
     return out;
   }
-  in_flight = false;
   if (outcome == protocol::confirmed) {
-    confirmed          = sent;
-    confirmed_revision = revision;
-    ric_known          = true;
-    ric_unknown        = false;
+    ric_has(revision);
+  } else if (in_flight) {
+    in_flight = false;
+  } else {
+    return out;
   }
   step(out);
   return out;
@@ -158,17 +178,33 @@ actions core::on_result(uint8_t outcome, uint16_t revision)
 actions core::on_resynced(uint16_t revision)
 {
   actions out;
-  // E2 Setup gave the RIC the hook's stored definition, the last one sent, which ends the request in flight. The
-  // confirmed revision means the hook stored nothing newer, so the request in flight, if any, is still to come.
-  if (confirmed_revision != revision) {
-    confirmed          = sent;
-    confirmed_revision = revision;
-    in_flight          = false;
-    ric_unknown        = false;
-  }
-  ric_known = true;
+  ric_has(revision);
   step(out);
   return out;
+}
+
+void core::ric_has(uint16_t revision)
+{
+  ric_known = true;
+  // The RIC still holds what it held, and the answer to the request in flight, if any, is still to come.
+  if (revision == confirmed_revision && !(in_flight && revision == sent_revision)) {
+    return;
+  }
+  // Older than the request in flight: a definition the RIC rejected before and took from an E2 Setup. Its content is no
+  // longer known here.
+  if (in_flight && sent_revision) {
+    const unsigned behind = (*sent_revision + max_revision - revision) % max_revision;
+    if (behind != 0 && behind < max_revision / 2) {
+      ric_unknown = true;
+      return;
+    }
+  }
+  // Also taken if it is ahead of the count, which then continues from it: the hook stores nothing newer than "sent".
+  confirmed          = sent;
+  confirmed_revision = revision;
+  sent_revision      = revision;
+  in_flight          = false;
+  ric_unknown        = false;
 }
 
 actions core::on_lost()
@@ -228,6 +264,9 @@ void core::send(actions& out, const dapp_list& previous)
   out.modify_definition = encode_e2sm_dapp_ran_function_definition(dapps);
   sent                  = want;
   in_flight             = true;
+  if (sent_revision) {
+    sent_revision = *sent_revision % max_revision + 1;
+  }
 }
 
 void core::step(actions& out)

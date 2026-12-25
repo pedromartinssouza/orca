@@ -307,6 +307,77 @@ static void withdraw_while_lost_waits_for_resync()
   CHECK(a.write && a.write->entries.empty());
 }
 
+// After an E2 Setup the hook reports the revision the RIC already holds. If that crosses a Modify on the socket, it is
+// not the answer to the Modify.
+static void repeated_confirmation_is_not_the_modify_result()
+{
+  for (bool resynced : {false, true}) {
+    uint16_t rev;
+    core     c = advertised({5}, rev);
+    CHECK(c.on_inventory({}, {{5, 1, true, true}}, "7").modify_definition == def({}));
+    actions a = c.on_result(protocol::confirmed, rev);
+    CHECK(!a.write && !a.modify_definition);
+    if (resynced) {
+      a = c.on_resynced(rev);
+      CHECK(!a.write && !a.modify_definition);
+    }
+    a = c.on_result(protocol::confirmed, rev + 1);
+    CHECK(a.write && a.write->entries.empty());
+  }
+}
+
+// The hook keeps a definition the RIC rejected and offers it again in the next E2 Setup, while a newer one is in flight.
+static void late_confirmation_of_a_rejected_revision()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  CHECK(c.on_subscribed(5, 2).modify_definition);
+  c.on_result(protocol::rejected, 0);
+  CHECK(c.on_inventory({}, {{5, 1, true, true}}, "7").modify_definition == def({}));
+  c.on_lost();
+  actions a = c.on_result(protocol::confirmed, rev + 1);
+  CHECK(!a.write || !a.write->entries.empty());
+  a = c.on_resynced(rev + 1);
+  CHECK(!a.write || !a.write->entries.empty());
+  a = c.on_result(protocol::confirmed, rev + 2);
+  CHECK(a.write && a.write->entries.empty());
+}
+
+// The RIC left the RAN Function out of the E2 Setup, so the hook added it again at the same revision: no Resynced.
+static void confirmation_after_lost_restores_advertised()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  CHECK(is(entry(c.on_lost(), 5), 1, true, false));
+  CHECK(is(entry(c.on_result(protocol::confirmed, rev), 5), 1, true, true));
+}
+
+// A revision ahead of the expected one can only belong to the last definition sent.
+static void confirmation_ahead_of_the_count_is_taken()
+{
+  uint16_t rev;
+  core     c = advertised({5}, rev);
+  CHECK(c.on_gone(5).modify_definition == def({}));
+  CHECK(is(entry(c.on_result(protocol::confirmed, rev + 2), 5), 1, false, false));
+  CHECK(c.on_setup_accepted(5, 1).write);
+  CHECK(c.on_subscribed(5, 1).modify_definition);
+  CHECK(is(entry(c.on_result(protocol::confirmed, rev + 3), 5), 1, true, true));
+}
+
+// The hook counts revisions from 1 to 4095.
+static void revision_wraps()
+{
+  core c;
+  c.on_inventory(spec_of({5}), status_of({5}), "1");
+  c.on_started();
+  c.on_hook_connected();
+  c.on_result(protocol::confirmed, 4095);
+  c.on_setup_accepted(5, 1);
+  CHECK(c.on_subscribed(5, 1).modify_definition);
+  CHECK(!c.on_result(protocol::confirmed, 4095).write);
+  CHECK(is(entry(c.on_result(protocol::confirmed, 1), 5), 1, true, true));
+}
+
 static void reset_on_start()
 {
   core    c;
@@ -434,11 +505,14 @@ static void log_lines_have_no_tokens()
   }
 }
 
-int main()
+// Runs all tests, or the one named in the first argument.
+int main(int argc, char** argv)
 {
 #define RUN(test)                                                                                                      \
-  std::fprintf(stderr, "== %s\n", #test);                                                                              \
-  test()
+  if (argc < 2 || std::string(argv[1]) == #test) {                                                                     \
+    std::fprintf(stderr, "== %s\n", #test);                                                                            \
+    test();                                                                                                            \
+  }
   RUN(advertise_after_setup_and_subscription);
   RUN(no_advertise_without_subscription);
   RUN(rejected_modify_keeps_advertised_false);
@@ -454,6 +528,11 @@ int main()
   RUN(register_pending_then_confirmed_while_e2_up);
   RUN(withdraw_pending_then_confirmed_removes_entry);
   RUN(revision_reset_on_reconnect);
+  RUN(repeated_confirmation_is_not_the_modify_result);
+  RUN(late_confirmation_of_a_rejected_revision);
+  RUN(confirmation_after_lost_restores_advertised);
+  RUN(confirmation_ahead_of_the_count_is_taken);
+  RUN(revision_wraps);
   RUN(reset_on_start);
   RUN(one_of_two_times_out);
   RUN(resetup_keeps_advertisement);
