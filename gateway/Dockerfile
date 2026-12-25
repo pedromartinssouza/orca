@@ -1,4 +1,5 @@
-FROM debian:12 AS build
+# The toolchain and libe3 without the Gateway. The test dApp builds on it too (make libe3-image).
+FROM debian:12 AS libe3
 RUN apt-get update && apt-get install -y --no-install-recommends \
     autoconf automake bison ca-certificates cmake flex g++ gcc git libtool make \
     libzmq3-dev nlohmann-json3-dev libsctp-dev libcurl4-openssl-dev libssl-dev pkg-config \
@@ -27,6 +28,7 @@ RUN git clone https://github.com/wineslab/libe3 /tmp/libe3 \
     && cmake --install /build-libe3 \
     && rm -rf /tmp/libe3
 
+FROM libe3 AS build
 COPY . /src
 RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release && cmake --build /build -j"$(nproc)"
 # Shared libraries the runtime image lacks: all but those of the C and C++ runtimes.

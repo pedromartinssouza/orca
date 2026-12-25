@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  # One E3 session per dApp ID, so never two pods with the same token.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: dapp
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            # The UID and GID of the Gateway, which owns the E3 sockets.
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: e3-token
+              mountPath: /var/run/orca/e3
+              readOnly: true
+            - name: e3-ipc
+              mountPath: /var/run/orca/e3-ipc
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: e3-token
+          secret:
+            secretName: {{ required "orca.e3TokenSecret is required, ORCA sets it" .Values.orca.e3TokenSecret }}
+        - name: e3-ipc
+          hostPath:
+            path: /var/run/orca/e3-ipc
+            type: DirectoryOrCreate

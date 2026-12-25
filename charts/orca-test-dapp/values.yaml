@@ -1,0 +1,15 @@
+image:
+  repository: orca-test-dapp
+  pullPolicy: IfNotPresent
+  tag: "m2"
+
+# Set by ORCA: the Secret with the E3 token of this dApp, under the key "token".
+orca:
+  e3TokenSecret: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
