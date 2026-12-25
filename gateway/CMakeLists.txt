@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Patched libe3 (see third_party/libe3), installed by the Dockerfile. Nothing links it yet.
 find_package(libe3 REQUIRED)
+find_package(CURL REQUIRED)
+find_package(nlohmann_json REQUIRED)
 
 # The E2SM-DAPP codec is generated and never committed.
 set(ASN1_DIR ${CMAKE_BINARY_DIR}/asn1)
@@ -32,6 +34,10 @@ add_library(core STATIC src/core.cpp)
 target_include_directories(core PUBLIC src)
 target_link_libraries(core PUBLIC e2sm_dapp_definition)
 
+add_library(kube STATIC src/kube.cpp)
+target_include_directories(kube PUBLIC src)
+target_link_libraries(kube PUBLIC core PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
+
 add_executable(gateway src/main.cpp)
 target_link_libraries(gateway PRIVATE hook_client)
 
@@ -41,10 +47,14 @@ target_link_libraries(gateway_test PRIVATE hook_client pthread)
 add_executable(core_test test/core_test.cpp)
 target_link_libraries(core_test PRIVATE core)
 
-foreach(target e2sm_dapp_definition hook_client core gateway gateway_test core_test)
+add_executable(kube_test test/kube_test.cpp)
+target_link_libraries(kube_test PRIVATE kube nlohmann_json::nlohmann_json pthread)
+
+foreach(target e2sm_dapp_definition hook_client core kube gateway gateway_test core_test kube_test)
   target_compile_options(${target} PRIVATE -Wall -Wextra)
 endforeach()
 
 enable_testing()
 add_test(NAME gateway_test COMMAND gateway_test $<TARGET_FILE:gateway>)
 add_test(NAME core_test COMMAND core_test)
+add_test(NAME kube_test COMMAND kube_test)
