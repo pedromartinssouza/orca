@@ -31,3 +31,6 @@ jobs:
 
       - name: Running Gateway Tests
         run: make gateway-test
+
+      - name: Running Test dApp Tests
+        run: make test-dapp-test

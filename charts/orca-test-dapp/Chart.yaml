@@ -1,0 +1,6 @@
+apiVersion: v2
+name: orca-test-dapp
+description: Test dApp that receives DU metrics from the Gateway over E3
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

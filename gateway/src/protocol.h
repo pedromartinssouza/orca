@@ -13,8 +13,11 @@ namespace protocol {
 constexpr uint8_t  version          = 1;
 constexpr uint32_t max_frame_length = 64 * 1024;
 
-// Message types the Gateway uses. All but reg flow from the hook to the Gateway.
-enum type : uint8_t { hello = 1, reg = 2, result = 5, resynced = 6, lost = 7 };
+// Message types the Gateway uses. reg, modify and subscribe flow to the hook, the others from it.
+enum type : uint8_t { hello = 1, reg = 2, modify = 3, result = 5, resynced = 6, lost = 7, subscribe = 8, data = 9 };
+
+// Stream of the DU cell metrics in Subscribe and Data.
+constexpr uint8_t du_metrics_stream = 1;
 
 enum outcome : uint8_t { confirmed = 0, rejected = 1, pending = 2 };
 
@@ -35,6 +38,20 @@ public:
     uint16_t high = u8();
     return high << 8 | u8();
   }
+  uint32_t u32()
+  {
+    uint32_t high = u16();
+    return high << 16 | u16();
+  }
+  std::vector<uint8_t> blob()
+  {
+    size_t len = u32();
+    if (!has(len)) {
+      return {};
+    }
+    pos += len;
+    return {frame.begin() + (pos - len), frame.begin() + pos};
+  }
   std::string str()
   {
     size_t len = u16();
@@ -52,23 +69,49 @@ private:
   size_t                      pos = 0;
 };
 
+// Builds a frame from its type and payload.
+inline std::vector<uint8_t> encode_frame(type t, const std::vector<uint8_t>& payload)
+{
+  std::vector<uint8_t> out;
+  const uint32_t       len = 2 + payload.size();
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.push_back(len >> shift);
+  }
+  out.push_back(version);
+  out.push_back(t);
+  out.insert(out.end(), payload.begin(), payload.end());
+  return out;
+}
+
+inline void put_blob(std::vector<uint8_t>& out, const std::vector<uint8_t>& blob)
+{
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.push_back(blob.size() >> shift);
+  }
+  out.insert(out.end(), blob.begin(), blob.end());
+}
+
 // Returns a Register frame.
 inline std::vector<uint8_t> encode_register(const std::string& oid, const std::vector<uint8_t>& definition)
 {
-  std::vector<uint8_t> out;
-  auto                 put = [&out](uint32_t value, int nof_bytes) {
-    while (nof_bytes-- > 0) {
-      out.push_back(value >> (8 * nof_bytes));
-    }
-  };
-  put(2 + 2 + oid.size() + 4 + definition.size(), 4);
-  put(version, 1);
-  put(reg, 1);
-  put(oid.size(), 2);
-  out.insert(out.end(), oid.begin(), oid.end());
-  put(definition.size(), 4);
-  out.insert(out.end(), definition.begin(), definition.end());
-  return out;
+  std::vector<uint8_t> payload = {uint8_t(oid.size() >> 8), uint8_t(oid.size())};
+  payload.insert(payload.end(), oid.begin(), oid.end());
+  put_blob(payload, definition);
+  return encode_frame(reg, payload);
+}
+
+// Returns a Modify frame.
+inline std::vector<uint8_t> encode_modify(uint16_t ran_function_id, const std::vector<uint8_t>& definition)
+{
+  std::vector<uint8_t> payload = {uint8_t(ran_function_id >> 8), uint8_t(ran_function_id)};
+  put_blob(payload, definition);
+  return encode_frame(modify, payload);
+}
+
+// Returns a Subscribe frame.
+inline std::vector<uint8_t> encode_subscribe(uint8_t stream)
+{
+  return encode_frame(subscribe, {stream});
 }
 
 } // namespace protocol

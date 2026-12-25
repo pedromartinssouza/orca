@@ -176,6 +176,21 @@ gateway-test: ## Run the Gateway tests.
 gateway-docker-build: ## Build docker image with the Gateway.
 	$(CONTAINER_TOOL) build -t ${IMG_GATEWAY} gateway
 
+IMG_LIBE3 ?= orca-libe3:latest
+IMG_TEST_DAPP ?= orca-test-dapp:latest
+
+.PHONY: libe3-image
+libe3-image: ## Build the image with the patched libe3 that the test dApp builds on.
+	$(CONTAINER_TOOL) build --target libe3 -t ${IMG_LIBE3} gateway
+
+.PHONY: test-dapp-test
+test-dapp-test: libe3-image ## Run the test dApp tests.
+	$(CONTAINER_TOOL) build --progress=plain --target test --build-arg LIBE3_IMAGE=${IMG_LIBE3} test-dapp
+
+.PHONY: test-dapp-docker-build
+test-dapp-docker-build: libe3-image ## Build docker image with the test dApp.
+	$(CONTAINER_TOOL) build -t ${IMG_TEST_DAPP} --build-arg LIBE3_IMAGE=${IMG_LIBE3} test-dapp
+
 ##@ Deployment
 
 ifndef ignore-not-found

@@ -76,6 +76,8 @@ type DappInventoryStatus struct {
 	// +listType=map
 	// +listMapKey=dappId
 	Entries []DappInventoryEntryStatus `json:"entries,omitempty"`
+	// E2NodeID is the Global E2 Node ID of the DU the Gateway is connected to, as the Near-RT RIC names it.
+	E2NodeID string `json:"e2NodeId,omitempty"`
 }
 
 // +kubebuilder:object:root=true

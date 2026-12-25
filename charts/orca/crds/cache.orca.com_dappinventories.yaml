@@ -96,6 +96,10 @@ spec:
             description: DappInventoryStatus is the observed per-node inventory, written
               by the Gateway.
             properties:
+              e2NodeId:
+                description: E2NodeID is the Global E2 Node ID of the DU the Gateway
+                  is connected to, as the Near-RT RIC names it.
+                type: string
               entries:
                 description: |-
                   Entries hold one entry per dApp ID the Gateway knows of. The Gateway writes an entry

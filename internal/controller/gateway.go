@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +26,9 @@ const (
 	nodeHashLabel    = "orca.cache.orca.com/node-hash"
 	gatewayContainer = "gateway"
 	e2SocketVolume   = "e2-socket"
+	e3IPCVolume      = "e3-ipc"
+	// e3IPCInit is the init container that makes the E3 directory writable for the Gateway.
+	e3IPCInit = "prepare-e3-ipc"
 	// gatewayUID is the UID and GID of the Gateway image's user; the DU accepts only this peer.
 	gatewayUID int64 = 65532
 )
@@ -38,6 +42,17 @@ func upsert[T any](s []T, v T, name func(T) string) []T {
 		}
 	}
 	return append(s, v)
+}
+
+// containerNamed returns the container of list with the name, appending one if there is none.
+func containerNamed(list *[]corev1.Container, name string) *corev1.Container {
+	for i := range *list {
+		if (*list)[i].Name == name {
+			return &(*list)[i]
+		}
+	}
+	*list = append(*list, corev1.Container{Name: name})
+	return &(*list)[len(*list)-1]
 }
 
 func gatewayName(node string) string { return "orca-gateway-" + node }
@@ -79,14 +94,7 @@ func (r *DappManifestReconciler) ensureGateway(ctx context.Context, inv *cachev1
 		pod.NodeName = inv.Name
 		pod.ServiceAccountName = gatewayServiceAccount
 
-		i := 0
-		for i < len(pod.Containers) && pod.Containers[i].Name != gatewayContainer {
-			i++
-		}
-		if i == len(pod.Containers) {
-			pod.Containers = append(pod.Containers, corev1.Container{Name: gatewayContainer})
-		}
-		c := &pod.Containers[i]
+		c := containerNamed(&pod.Containers, gatewayContainer)
 		c.Image = r.GatewayImage
 		envName := func(e corev1.EnvVar) string { return e.Name }
 		c.Env = upsert(c.Env, corev1.EnvVar{
@@ -94,13 +102,36 @@ func (r *DappManifestReconciler) ensureGateway(ctx context.Context, inv *cachev1
 			ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "spec.nodeName"}},
 		}, envName)
 		c.Env = upsert(c.Env, corev1.EnvVar{Name: "GATEWAY_E2_SOCKET", Value: r.GatewayE2SocketDir + "/du.sock"}, envName)
-		pod.Volumes = upsert(pod.Volumes, corev1.Volume{Name: e2SocketVolume, VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{Path: r.GatewayE2SocketDir, Type: ptr.To(corev1.HostPathDirectoryOrCreate)},
-		}}, func(v corev1.Volume) string { return v.Name })
-		c.VolumeMounts = upsert(c.VolumeMounts, corev1.VolumeMount{Name: e2SocketVolume, MountPath: r.GatewayE2SocketDir},
-			func(m corev1.VolumeMount) string { return m.Name })
+		e3Env := corev1.EnvVar{Name: "GATEWAY_E3_IPC_DIR", Value: r.GatewayE3IPCDir}
+		c.Env = upsert(c.Env, e3Env, envName)
+		mountHostDir := func(name, dir string) corev1.VolumeMount {
+			pod.Volumes = upsert(pod.Volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: dir, Type: ptr.To(corev1.HostPathDirectoryOrCreate)},
+			}}, func(v corev1.Volume) string { return v.Name })
+			mount := corev1.VolumeMount{Name: name, MountPath: dir}
+			c.VolumeMounts = upsert(c.VolumeMounts, mount, func(m corev1.VolumeMount) string { return m.Name })
+			return mount
+		}
+		mountHostDir(e2SocketVolume, r.GatewayE2SocketDir)
+		e3Mount := mountHostDir(e3IPCVolume, r.GatewayE3IPCDir)
 		c.SecurityContext = &corev1.SecurityContext{
 			RunAsUser: ptr.To(gatewayUID), RunAsGroup: ptr.To(gatewayUID), RunAsNonRoot: ptr.To(true),
+		}
+		// The kubelet creates the hostPath directory for root, and the Gateway must create its sockets there. A
+		// placeholder image, for which the probe is off, has no /gateway to run.
+		if r.GatewayReadinessProbe {
+			init := containerNamed(&pod.InitContainers, e3IPCInit)
+			init.Image = r.GatewayImage
+			init.Command = []string{"/gateway", "--prepare-ipc-dir"}
+			init.Env = []corev1.EnvVar{e3Env}
+			init.VolumeMounts = []corev1.VolumeMount{e3Mount}
+			init.SecurityContext = &corev1.SecurityContext{
+				RunAsUser: ptr.To(int64(0)), RunAsGroup: ptr.To(int64(0)), AllowPrivilegeEscalation: ptr.To(false),
+				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}, Add: []corev1.Capability{"CHOWN"}},
+			}
+		} else {
+			pod.InitContainers = slices.DeleteFunc(pod.InitContainers,
+				func(c corev1.Container) bool { return c.Name == e3IPCInit })
 		}
 		switch {
 		case !r.GatewayReadinessProbe:
