@@ -29,6 +29,13 @@ RUN git clone https://github.com/wineslab/libe3 /tmp/libe3 \
 
 COPY . /src
 RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release && cmake --build /build -j"$(nproc)"
+# Shared libraries the runtime image lacks: all but those of the C and C++ runtimes.
+RUN mkdir /deps && ldd /build/gateway | awk '$2 == "=>" { print $3 }' | while read -r lib; do \
+      case "$(basename "$lib")" in \
+        libc.so.*|libm.so.*|libdl.so.*|librt.so.*|libpthread.so.*|libresolv.so.*|libstdc++.so.*|libgcc_s.so.*) ;; \
+        *) cp -L "$lib" /deps/ ;; \
+      esac; \
+    done
 
 FROM build AS test
 RUN ctest --test-dir /build-libe3 --output-on-failure \
@@ -36,5 +43,7 @@ RUN ctest --test-dir /build-libe3 --output-on-failure \
 
 FROM gcr.io/distroless/cc:nonroot
 COPY --from=build /build/gateway /gateway
+COPY --from=build /deps /deps
+ENV LD_LIBRARY_PATH=/deps
 USER 65532:65532
 ENTRYPOINT ["/gateway"]

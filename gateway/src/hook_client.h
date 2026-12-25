@@ -1,9 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,7 +36,8 @@ public:
   bool send_modify(uint16_t ran_function_id, const std::vector<uint8_t>& definition);
   bool send_subscribe(uint8_t stream);
 
-  // Ends the connection after this many seconds without a frame, 0 for never. Applies to the current connection only.
+  // Ends the connection after this many seconds without a frame other than Data, 0 for never. Applies to the current
+  // connection only. Call it from a callback: a read that already waits keeps its old limit.
   void set_silence_limit(unsigned seconds);
 
 private:
@@ -47,4 +50,6 @@ private:
   std::condition_variable wake;
   int                     fd      = -1;
   bool                    stopped = false;
+  // When set_silence_limit ends the connection, if Data keeps arriving.
+  std::optional<std::chrono::steady_clock::time_point> silence_deadline;
 };

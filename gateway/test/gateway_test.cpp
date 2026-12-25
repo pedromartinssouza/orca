@@ -1,7 +1,7 @@
-// Tests of the encoder and of the gateway binary against a fake DU hook. The frames of the fake hook are written as raw
-// bytes from the protocol table, so they do not depend on the Gateway's own protocol code.
+// Tests of the encoder, the hook client and the registration of the gateway binary against a fake DU hook.
 
 #include "e2sm_dapp_definition.h"
+#include "fake_hook.h"
 #include "hook_client.h"
 #include "E2SM-DAPP-RANFunctionDefinition.h"
 #include "DAppE3Subscription-Item.h"
@@ -10,174 +10,17 @@
 #include "RANFunctionDefinition-Report.h"
 #include "SubscribedE3RANFunction-ID.h"
 
-#include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <atomic>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
-
-using bytes     = std::vector<uint8_t>;
-using sys_clock = std::chrono::steady_clock;
-
-#define CHECK(cond)                                                                                                    \
-  do {                                                                                                                 \
-    if (!(cond)) {                                                                                                     \
-      std::fprintf(stderr, "%s:%d: %s: CHECK(%s) failed\n", __FILE__, __LINE__, __func__, #cond);                      \
-      std::exit(1);                                                                                                    \
-    }                                                                                                                  \
-  } while (0)
-
-static const char* gateway_path;
-
-static const bytes hello         = {0, 0, 0, 7, 1, 1, 0, 2, 'd', 'u', 1};
-static const bytes confirmed     = {0, 0, 0, 8, 1, 5, 0, 255, 0, 0, 1, 0};
-static const bytes pending       = {0, 0, 0, 8, 1, 5, 0, 255, 2, 0, 0, 0};
-static const bytes ric_rejected  = {0, 0, 0, 8, 1, 5, 0, 255, 1, 0, 0, 1};
-static const bytes owned_by_peer = {0, 0, 0, 8, 1, 5, 0, 0, 1, 0, 0, 3};
-static const bytes resynced      = {0, 0, 0, 6, 1, 6, 0, 255, 0, 2};
-static const bytes lost          = {0, 0, 0, 2, 1, 7};
-
-static int start_gateway(const char* arg = nullptr)
-{
-  int pid = fork();
-  if (pid == 0) {
-    // A failed check must not leave a Gateway running.
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
-    execl(gateway_path, gateway_path, arg, nullptr);
-    _exit(127);
-  }
-  return pid;
-}
-
-static int exit_code(int pid)
-{
-  int status = 0;
-  CHECK(waitpid(pid, &status, 0) == pid);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-
-static bool ready()
-{
-  return exit_code(start_gateway("--check-ready")) == 0;
-}
-
-// Waits for the state file to hold the expected state.
-static bool state_becomes(const std::string& expected)
-{
-  for (int i = 0; i != 100; ++i) {
-    std::string state;
-    std::ifstream("/tmp/gateway.state") >> state;
-    if (state == expected) {
-      return true;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  return false;
-}
-
-// DU side of the socket, with one running Gateway.
-struct fake_hook {
-  explicit fake_hook(bool run_gateway = true)
-  {
-    sockaddr_un addr = {};
-    addr.sun_family  = AF_UNIX;
-    std::strcpy(addr.sun_path, "/tmp/gateway_test.sock");
-    unlink(addr.sun_path);
-    listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    set_timeout(listener);
-    CHECK(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && listen(listener, 1) == 0);
-    setenv("GATEWAY_E2_SOCKET", addr.sun_path, 1);
-    if (run_gateway) {
-      pid = start_gateway();
-    }
-  }
-  ~fake_hook()
-  {
-    if (pid > 0) {
-      kill(pid, SIGKILL);
-      waitpid(pid, nullptr, 0);
-    }
-    close(conn);
-    close(listener);
-  }
-
-  // A read or accept that takes longer than any expected reaction of the Gateway fails.
-  static void set_timeout(int fd, int seconds = 4)
-  {
-    timeval tv{seconds, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  }
-
-  void accept_gateway()
-  {
-    close(conn);
-    conn = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
-    CHECK(conn >= 0);
-    set_timeout(conn);
-  }
-
-  void send(const bytes& frame)
-  {
-    CHECK(::send(conn, frame.data(), frame.size(), MSG_NOSIGNAL) == ssize_t(frame.size()));
-  }
-
-  void expect(const bytes& frame)
-  {
-    bytes got(frame.size());
-    CHECK(recv(conn, got.data(), got.size(), MSG_WAITALL) == ssize_t(got.size()));
-    CHECK(got == frame);
-  }
-
-  bool closed_by_gateway()
-  {
-    uint8_t b;
-    ssize_t n = recv(conn, &b, 1, 0);
-    // The kernel reports a reset if the Gateway had unread data.
-    return n == 0 || (n < 0 && errno == ECONNRESET);
-  }
-
-  // Accepts the Gateway, says Hello and expects its Register.
-  void expect_registration();
-
-  int listener = -1;
-  int conn     = -1;
-  int pid      = -1;
-};
-
-static bytes register_frame()
-{
-  const std::string oid = "1.3.6.1.4.1.53148.1.1.255.3";
-  const bytes       def = encode_e2sm_dapp_ran_function_definition({});
-  CHECK(!def.empty() && def.size() < 200);
-  bytes f = {0, 0, 0, uint8_t(2 + 2 + oid.size() + 4 + def.size()), 1, 2, 0, uint8_t(oid.size())};
-  for (char c : oid) {
-    f.push_back(c);
-  }
-  f.resize(f.size() + 3);
-  f.push_back(def.size());
-  f.insert(f.end(), def.begin(), def.end());
-  return f;
-}
-
-void fake_hook::expect_registration()
-{
-  accept_gateway();
-  send(hello);
-  expect(register_frame());
-}
 
 static void definition_decodes()
 {
@@ -344,6 +187,24 @@ static void hook_client_sends_modify_and_subscribe()
                       '4', '8', '.', '1', '.', '1', '.', '2', '5', '5', '.', '3', 0, 0, 0, 1, 5});
 }
 
+// The metrics keep arriving after the RIC rejected the RAN Function, and must not hide that nothing else does.
+static void silence_limit_ignores_data()
+{
+  client_fixture f;
+  f.hook.send(hello);
+  f.expected = 1;
+  f.seen();
+  f.client->set_silence_limit(1);
+  const auto start = sys_clock::now();
+  bool       open  = true;
+  while (open && sys_clock::now() - start < std::chrono::seconds(4)) {
+    const bytes data = {0, 0, 0, 12, 1, 9, 1, 0, 0, 0, 1, 0, 0, 0, 1, 'a'};
+    open             = ::send(f.hook.conn, data.data(), data.size(), MSG_NOSIGNAL) == ssize_t(data.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  CHECK(!open);
+}
+
 static void client_registers_and_handles_result()
 {
   fake_hook hook;
@@ -472,6 +333,7 @@ int main(int argc, char** argv)
   RUN(definition_merges_duplicate_ids);
   RUN(hook_client_forwards_events);
   RUN(hook_client_sends_modify_and_subscribe);
+  RUN(silence_limit_ignores_data);
   RUN(client_registers_and_handles_result);
   RUN(sigterm_exits_without_deregister);
   RUN(registers_after_the_previous_owner_leaves);

@@ -16,6 +16,9 @@ constexpr uint32_t max_frame_length = 64 * 1024;
 // Message types the Gateway uses. reg, modify and subscribe flow to the hook, the others from it.
 enum type : uint8_t { hello = 1, reg = 2, modify = 3, result = 5, resynced = 6, lost = 7, subscribe = 8, data = 9 };
 
+// Stream of the DU cell metrics in Subscribe and Data.
+constexpr uint8_t du_metrics_stream = 1;
+
 enum outcome : uint8_t { confirmed = 0, rejected = 1, pending = 2 };
 
 // Reads a frame without its length field. A read past the end clears ok and returns zero or an empty string.

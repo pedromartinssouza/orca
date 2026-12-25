@@ -71,6 +71,10 @@ bool hook_client::send_subscribe(uint8_t stream)
 void hook_client::set_silence_limit(unsigned seconds)
 {
   std::lock_guard<std::mutex> lock(mutex);
+  silence_deadline.reset();
+  if (seconds != 0) {
+    silence_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  }
   if (fd >= 0) {
     const timeval limit{static_cast<time_t>(seconds), 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
@@ -128,6 +132,10 @@ bool hook_client::serve(int conn)
       if (valid && events.on_data) {
         events.on_data(stream, seq, std::move(payload));
       }
+      std::lock_guard<std::mutex> lock(mutex);
+      if (silence_deadline && std::chrono::steady_clock::now() >= *silence_deadline) {
+        break;
+      }
     } else {
       valid = false;
     }
@@ -162,6 +170,7 @@ void hook_client::run()
           return;
         }
         fd = conn;
+        silence_deadline.reset();
       }
       if (serve(conn)) {
         backoff = 1;
