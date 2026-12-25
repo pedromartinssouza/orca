@@ -67,8 +67,12 @@ static bool run_session(const std::string& ipc_dir, const std::string& token)
       log_line("indication invalid size=" + std::to_string(m.protocol_data.size()));
       return;
     }
+    // The DU runs on the same node, so both times come from the same clock.
+    const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch());
     log_line("indication seq=" + std::to_string(++seq) + " pci=" + std::to_string(metrics->pci) +
-             " ues=" + std::to_string(metrics->ues) + " dl_kbps=" + std::to_string(metrics->dl_kbps));
+             " ues=" + std::to_string(metrics->ues) + " dl_kbps=" + std::to_string(metrics->dl_kbps) +
+             " age_us=" + std::to_string(now.count() - static_cast<int64_t>(metrics->time_us)));
   });
   if (agent.start() != libe3::ErrorCode::SUCCESS || agent.wait_for_setup(5s) != libe3::ErrorCode::SUCCESS) {
     return false;

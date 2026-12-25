@@ -31,10 +31,11 @@ using sys_clock = std::chrono::steady_clock;
 
 static const char* dapp_path;
 
-// The bytes of du_metrics_layout_v1 in OCUDU's e2_ext_du_metrics_test.
-static const std::vector<uint8_t> layout_v1 = {1,    0x00, 0x01, 0x00, 0x34, 0x00, 0x00, 0x00, 0x0a, 0x00,
-                                               0x00, 0x00, 0x05, 0x00, 0x01, 0x46, 0x01, 0x00, 0x00, 0x04,
-                                               0xd2, 0x00, 0x00, 0x00, 0x38, 27,   20};
+// The bytes of du_metrics_layout_v2 in OCUDU's e2_ext_du_metrics_test.
+static const std::vector<uint8_t> layout_v2 = {
+    2,    0x00, 0x06, 0x46, 0xc9, 0x7b, 0x8f, 0x12, 0x34,             // version, time
+    0x00, 0x01, 0x00, 0x34, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01, // cell
+    0x46, 0x01, 0x00, 0x00, 0x04, 0xd2, 0x00, 0x00, 0x00, 0x38, 27,   20};              // UE
 
 template <typename Pred>
 static bool eventually(Pred pred, std::chrono::milliseconds limit = 5s)
@@ -48,22 +49,23 @@ static bool eventually(Pred pred, std::chrono::milliseconds limit = 5s)
   return pred();
 }
 
-static void decodes_layout_v1()
+static void decodes_layout_v2()
 {
-  const auto m = decode_du_metrics(layout_v1);
+  const auto m = decode_du_metrics(layout_v2);
   CHECK(m && m->pci == 1 && m->ues == 1 && m->dl_kbps == 1234);
+  CHECK(m->time_us == 0x000646c97b8f1234);
 }
 
 static void rejects_malformed_metrics()
 {
-  auto bad = layout_v1;
+  auto bad = layout_v2;
   bad.pop_back();
   CHECK(!decode_du_metrics(bad));
-  bad = layout_v1;
+  bad = layout_v2;
   bad.push_back(0);
   CHECK(!decode_du_metrics(bad));
-  bad    = layout_v1;
-  bad[0] = 2;
+  bad    = layout_v2;
+  bad[0] = 1;
   CHECK(!decode_du_metrics(bad));
   CHECK(!decode_du_metrics({}));
   CHECK(!decode_du_metrics({1, 0}));
@@ -145,9 +147,17 @@ static void logs_indications()
   CHECK(eventually([&] { return f.subscribed(); }));
   // The first messages may precede the ZeroMQ subscription.
   CHECK(eventually([&] {
-    f.ran->send_indication(5, 1, layout_v1);
+    // Stamped 20 ms ago.
+    auto     payload = layout_v2;
+    uint64_t time    = std::chrono::duration_cast<std::chrono::microseconds>(
+                        (std::chrono::system_clock::now() - 20ms).time_since_epoch())
+                        .count();
+    for (int i = 8; i != 0; --i, time >>= 8) {
+      payload[i] = uint8_t(time);
+    }
+    f.ran->send_indication(5, 1, payload);
     std::this_thread::sleep_for(50ms);
-    return f.log().find(" indication seq=2 pci=1 ues=1 dl_kbps=1234\n") != std::string::npos;
+    return f.log().find(" indication seq=2 pci=1 ues=1 dl_kbps=1234 age_us=2") != std::string::npos;
   }));
 }
 
@@ -193,7 +203,7 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "== %s\n", #test);                                                                            \
     test();                                                                                                            \
   }
-  RUN(decodes_layout_v1);
+  RUN(decodes_layout_v2);
   RUN(rejects_malformed_metrics);
   RUN(logs_indications);
   RUN(dapp_sets_up_again_after_release);
