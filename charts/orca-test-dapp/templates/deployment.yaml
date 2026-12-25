@@ -22,7 +22,6 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
-            # The UID and GID of the Gateway, which owns the E3 sockets.
             runAsUser: 65532
             runAsGroup: 65532
             runAsNonRoot: true

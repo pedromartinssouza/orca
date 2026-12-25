@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -27,7 +28,7 @@ var _ = Describe("ensureGateway", func() {
 		}
 		r = &DappManifestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 			GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system",
-			GatewayE2SocketDir: "/var/run/orca/e2", GatewayReadinessProbe: true}
+			GatewayE2SocketDir: "/var/run/orca/e2", GatewayE3IPCDir: "/var/run/orca/e3-ipc", GatewayReadinessProbe: true}
 	})
 
 	// newInventory creates the inventory and removes it and its Gateway afterwards (envtest has no GC).
@@ -77,7 +78,7 @@ var _ = Describe("ensureGateway", func() {
 		Expect(ready).To(BeTrue())
 	})
 
-	It("mounts the E2 socket directory and probes readiness", func() {
+	It("mounts the E2 socket and E3 IPC directories and probes readiness", func() {
 		inv := newInventory("node-m")
 		_, err := r.ensureGateway(ctx, inv)
 		Expect(err).NotTo(HaveOccurred())
@@ -85,18 +86,35 @@ var _ = Describe("ensureGateway", func() {
 		dep := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
 		pod := dep.Spec.Template.Spec
-		Expect(pod.Volumes).To(HaveLen(1))
+		Expect(pod.Volumes).To(HaveLen(2))
 		Expect(pod.Volumes[0].Name).To(Equal("e2-socket"))
 		Expect(pod.Volumes[0].HostPath.Path).To(Equal("/var/run/orca/e2"))
 		Expect(*pod.Volumes[0].HostPath.Type).To(Equal(corev1.HostPathDirectoryOrCreate))
+		Expect(pod.Volumes[1].Name).To(Equal("e3-ipc"))
+		Expect(pod.Volumes[1].HostPath.Path).To(Equal("/var/run/orca/e3-ipc"))
+		Expect(*pod.Volumes[1].HostPath.Type).To(Equal(corev1.HostPathDirectoryOrCreate))
 		c := pod.Containers[0]
-		Expect(c.VolumeMounts).To(ConsistOf(corev1.VolumeMount{Name: "e2-socket", MountPath: "/var/run/orca/e2"}))
+		e3Mount := corev1.VolumeMount{Name: "e3-ipc", MountPath: "/var/run/orca/e3-ipc"}
+		e3Env := corev1.EnvVar{Name: "GATEWAY_E3_IPC_DIR", Value: "/var/run/orca/e3-ipc"}
+		Expect(c.VolumeMounts).To(ConsistOf(corev1.VolumeMount{Name: "e2-socket", MountPath: "/var/run/orca/e2"}, e3Mount))
+		Expect(c.Env).To(ContainElement(e3Env))
 		Expect(c.Env).To(ContainElement(corev1.EnvVar{Name: "GATEWAY_E2_SOCKET", Value: "/var/run/orca/e2/du.sock"}))
 		Expect(*c.SecurityContext.RunAsUser).To(Equal(int64(65532)))
 		Expect(*c.SecurityContext.RunAsGroup).To(Equal(int64(65532)))
 		Expect(*c.SecurityContext.RunAsNonRoot).To(BeTrue())
 		Expect(c.ReadinessProbe.Exec.Command).To(Equal([]string{"/gateway", "--check-ready"}))
 		Expect(c.ReadinessProbe.PeriodSeconds).To(Equal(int32(2)))
+
+		// The kubelet creates the E3 directory for root, so a root init container hands it to the Gateway.
+		Expect(pod.InitContainers).To(HaveLen(1))
+		init := pod.InitContainers[0]
+		Expect(init.Image).To(Equal("example.com/gw:test"))
+		Expect(init.Command).To(Equal([]string{"/gateway", "--prepare-ipc-dir"}))
+		Expect(init.VolumeMounts).To(ConsistOf(e3Mount))
+		Expect(init.Env).To(ConsistOf(e3Env))
+		Expect(*init.SecurityContext.RunAsUser).To(BeZero())
+		Expect(init.SecurityContext.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
+		Expect(init.SecurityContext.Capabilities.Add).To(ConsistOf(corev1.Capability("CHOWN")))
 
 		// A second call changes nothing, even after API-server defaulting of the probe.
 		counting := &updateCounter{Client: k8sClient}
@@ -108,13 +126,27 @@ var _ = Describe("ensureGateway", func() {
 		Expect(k8sClient.Get(ctx, key, after)).To(Succeed())
 		Expect(after.Generation).To(Equal(dep.Generation))
 
-		// Turning the probe off removes it from the existing Deployment.
+		// Without the probe the image may be a placeholder without /gateway, so the init container goes too.
 		r.Client = k8sClient
 		r.GatewayReadinessProbe = false
 		_, err = r.ensureGateway(ctx, inv)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, after)).To(Succeed())
 		Expect(after.Spec.Template.Spec.Containers[0].ReadinessProbe).To(BeNil())
+		Expect(after.Spec.Template.Spec.InitContainers).To(BeEmpty())
+	})
+
+	It("keeps the E2 Node ID that the Gateway writes to the inventory status", func() {
+		inv := newInventory("node-id")
+		patch := []byte(`{"status":{"entries":[],"e2NodeId":"gnbd_001_001_00019b_0"}}`)
+		Expect(k8sClient.Status().Patch(ctx, inv, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+
+		stored := &unstructured.Unstructured{}
+		stored.SetGroupVersionKind(cachev1alpha1.GroupVersion.WithKind("DappInventory"))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "node-id"}, stored)).To(Succeed())
+		id, _, err := unstructured.NestedString(stored.Object, "status", "e2NodeId")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(id).To(Equal("gnbd_001_001_00019b_0"))
 	})
 
 	It("accepts a node name longer than the 63 character label limit", func() {

@@ -12,6 +12,8 @@ The Gateway runs next to an O-DU and registers the E2SM-DAPP RAN Function with t
 
 `/gateway --check-ready` exits 0 while the registration is confirmed by the RIC or pending and the status left by the previous Gateway is reset, and 1 otherwise. State changes are logged as `event=<name> dapp=<id>` lines, never with a token. On SIGTERM the Gateway exits without deregistering. The DU withdraws the function if no Gateway connects within 3 s.
 
+`/gateway --prepare-ipc-dir` gives `GATEWAY_E3_IPC_DIR` to UID and GID 65532. ORCA runs it as root in an init container, because the kubelet creates the directory for root.
+
 ## Build and test
 
 Everything runs inside Docker, which provides asn1c:

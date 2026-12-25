@@ -26,6 +26,9 @@
 // Registration state of the running Gateway, read by "gateway --check-ready".
 static constexpr char state_file[] = "/tmp/gateway.state";
 
+// UID and GID of the Gateway container, as in the Dockerfile and in ORCA.
+static constexpr uid_t gateway_uid = 65532;
+
 static void set_state(const std::string& state)
 {
   // The rename keeps the readiness probe from reading a half-written file.
@@ -282,8 +285,17 @@ int main(int argc, char** argv)
   if (argc == 2 && std::string(argv[1]) == "--check-ready") {
     return is_ready() ? 0 : 1;
   }
+  const std::string ipc_dir = env("GATEWAY_E3_IPC_DIR", "/var/run/orca/e3-ipc");
+  if (argc == 2 && std::string(argv[1]) == "--prepare-ipc-dir") {
+    // The init container runs this as root: the kubelet creates the hostPath directory for root only.
+    if (chown(ipc_dir.c_str(), gateway_uid, gateway_uid) != 0) {
+      std::fprintf(stderr, "Failed to change the owner of %s: %s\n", ipc_dir.c_str(), std::strerror(errno));
+      return 1;
+    }
+    return 0;
+  }
   if (argc != 1) {
-    std::fprintf(stderr, "Usage: %s [--check-ready]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s [--check-ready | --prepare-ipc-dir]\n", argv[0]);
     return 2;
   }
 
@@ -310,7 +322,7 @@ int main(int argc, char** argv)
   // Generation the validator accepted each dApp under. Only the setup thread of libe3 uses it.
   std::map<uint32_t, int64_t> generations;
   e3_server                   e3(
-      env("GATEWAY_E3_IPC_DIR", "/var/run/orca/e3-ipc"),
+      ipc_dir,
       std::chrono::milliseconds(heartbeat_timeout_ms),
       [&](const std::string& token) {
         int64_t    generation = 0;

@@ -90,14 +90,17 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	var gatewayImage, gatewayNamespace, gatewayE2SocketDir string
+	var gatewayImage, gatewayNamespace, gatewayE2SocketDir, gatewayE3IPCDir string
 	var gatewayReadinessProbe bool
 	flag.StringVar(&gatewayImage, "gateway-image", "", "Image of the per-node Gateway RAN Function pod.")
 	flag.StringVar(&gatewayNamespace, "gateway-namespace", "orca-system", "Namespace of the per-node Gateway Deployments.")
 	flag.StringVar(&gatewayE2SocketDir, "gateway-e2-socket-dir", "/var/run/orca/e2",
 		"Node directory shared by the DU and the Gateway; the Gateway mounts it at the same path.")
+	flag.StringVar(&gatewayE3IPCDir, "gateway-e3-ipc-dir", "/var/run/orca/e3-ipc",
+		"Node directory of the E3 sockets, shared by the Gateway and the dApps; the Gateway mounts it at the same path.")
 	flag.BoolVar(&gatewayReadinessProbe, "gateway-readiness-probe", true,
-		"Add the /gateway --check-ready readiness probe to the Gateway pods. Turn off for placeholder images.")
+		"Add the /gateway --check-ready readiness probe and the E3 directory init container to the Gateway pods. "+
+			"Turn off for placeholder images.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -238,6 +241,7 @@ func main() {
 		GatewayImage:          gatewayImage,
 		GatewayNamespace:      gatewayNamespace,
 		GatewayE2SocketDir:    gatewayE2SocketDir,
+		GatewayE3IPCDir:       gatewayE3IPCDir,
 		GatewayReadinessProbe: gatewayReadinessProbe,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DappManifest")

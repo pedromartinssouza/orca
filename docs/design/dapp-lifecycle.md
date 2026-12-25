@@ -22,7 +22,7 @@ It terminates E3 for the dApps on its node and advertises them to the RIC via RI
 
 **DappInventory (new CR, one per node, name = node name).**
 - `spec`, written by ORCA: the dApps on the node. Each entry has the DappManifest reference, the reserved dApp ID, the credential reference, and an entry generation.
-- `status`, written by the Gateway: per dApp, whether it is Registered and Advertised. The Gateway confirms a withdrawal by deleting the dApp's status entry.
+- `status`, written by the Gateway: `e2NodeId`, the Global E2 Node ID of the DU it is connected to, and per dApp whether it is Registered and Advertised. The Gateway confirms a withdrawal by deleting the dApp's status entry.
 
 Gateway contract (the ORCA side relies on all five rules):
 1. **Entry before anything in flight.** The Gateway writes a status entry (`registered: false`) before it accepts an E3 Setup or starts any RIC Service Update for that ID. Then "no status entry" always means "nothing in flight".
@@ -64,7 +64,7 @@ The credential is a token:
 - The Gateway hashes the received token and compares it with the hash in the inventory.
 
 How the token reaches the dApp:
-- **Packaging contract.** ORCA passes the Secret name to the dApp chart as the Helm value `orca.e3TokenSecret`. The chart mounts it at the fixed path `/var/run/orca/e3/token`. This is about six lines of YAML in the chart and no dApp code.
+- **Packaging contract.** ORCA passes the Secret name to the dApp chart as the Helm value `orca.e3TokenSecret`. The chart mounts it at the fixed path `/var/run/orca/e3/token`. It also mounts the node directory `/var/run/orca/e3-ipc` (hostPath) at the same path, which holds the E3 sockets of the Gateway, and runs one replica with the `Recreate` strategy, because a token belongs to one E3 session. The dApp may run under any UID: the sockets are open to every user, and the token decides who gets a session. `charts/orca-test-dapp` is the example. This is about a dozen lines of YAML in the chart and no dApp code.
 - **E3 client library.** The E3 client library (dApp-libe3 / dApp-library) reads that path and sends the token in the E3 Setup Request. dApp authors write nothing.
 - **Justification.** The nGRG RR-2025-05 dApp deployment use case, step 7, assigns this to the SMO: "The SMO sets up the initial configuration for the dApp, such as environment variables, network policies, and access parameters." Step 4 already requires dApps to be packaged and cataloged with a descriptor.
 - **Future work.** A mutating admission webhook in ORCA could inject the volume and remove the chart convention entirely, in the same pattern as Istio's sidecar injection. It is not done in the prototype, because of the cost of certificates, pod selection, and one more failure point.
@@ -89,6 +89,7 @@ How rotation works:
 - The Gateway image and config come from ORCA flags/config (one global value, no new CRD).
 - The Gateway pod uses a ServiceAccount and gets its node name via the Downward API (`spec.nodeName`). It watches only its own DappInventory.
 - The Gateway mounts the node directory `/var/run/orca/e2` (hostPath, `DirectoryOrCreate`, flag `--gateway-e2-socket-dir`) at the same path, where the DU hook creates its socket. The pod runs as UID/GID 65532, the only peer the DU accepts, and gets the socket path in `GATEWAY_E2_SOCKET`. A readiness probe (`/gateway --check-ready`, every 2 s, flag `--gateway-readiness-probe`) passes only with a confirmed or pending E2 registration, so Gateway readiness means the RAN Function is registered or its registration is in progress. The probe is turned off for placeholder images that have no `/gateway`.
+- The Gateway also mounts the node directory `/var/run/orca/e3-ipc` (hostPath, `DirectoryOrCreate`, flag `--gateway-e3-ipc-dir`), where it creates the E3 sockets for the dApps. The kubelet creates that directory for root, so an init container with the Gateway image (`/gateway --prepare-ipc-dir`) runs as root with only the `CHOWN` capability and gives it to UID/GID 65532. It is left out together with the probe.
 
 Gateway implementation:
 - **Language:** C++, built on `dApp-libe3` (the `E3Agent` class is the RAN side of E3, with ASN.1 APER encoding and ZMQ over IPC).

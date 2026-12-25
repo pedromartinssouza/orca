@@ -320,6 +320,19 @@ static void invalid_frames_close_the_connection()
   CHECK(hook.closed_by_gateway());
 }
 
+// The init container of the Gateway pod runs this as root.
+static void prepare_ipc_dir_hands_the_directory_over()
+{
+  char dir[] = "/tmp/gateway_ipc_XXXXXX";
+  CHECK(mkdtemp(dir) != nullptr);
+  setenv("GATEWAY_E3_IPC_DIR", dir, 1);
+  CHECK(exit_code(start_gateway("--prepare-ipc-dir")) == 0);
+  struct stat st = {};
+  CHECK(stat(dir, &st) == 0 && st.st_uid == 65532 && st.st_gid == 65532);
+  rmdir(dir);
+  CHECK(exit_code(start_gateway("--prepare-ipc-dir")) == 1);
+}
+
 int main(int argc, char** argv)
 {
   CHECK(argc == 2);
@@ -334,6 +347,7 @@ int main(int argc, char** argv)
   RUN(hook_client_forwards_events);
   RUN(hook_client_sends_modify_and_subscribe);
   RUN(silence_limit_ignores_data);
+  RUN(prepare_ipc_dir_hands_the_directory_over);
   RUN(client_registers_and_handles_result);
   RUN(sigterm_exits_without_deregister);
   RUN(registers_after_the_previous_owner_leaves);

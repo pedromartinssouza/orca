@@ -62,7 +62,10 @@ type DappManifestReconciler struct {
 	GatewayNamespace string
 	// GatewayE2SocketDir is the node directory shared with the DU, mounted at the same path in the Gateway.
 	GatewayE2SocketDir string
-	// GatewayReadinessProbe adds the readiness probe to the Gateway container.
+	// GatewayE3IPCDir is the node directory of the E3 sockets, shared with the dApps and mounted at the same path.
+	GatewayE3IPCDir string
+	// GatewayReadinessProbe adds the readiness probe to the Gateway container, and the init container that prepares
+	// GatewayE3IPCDir. Both run /gateway, which placeholder images lack.
 	GatewayReadinessProbe bool
 }
 

@@ -25,5 +25,8 @@ gateway:
   image: ghcr.io/pedromartinssouza/orca-gateway:latest
   # Node directory shared with the DU, mounted at the same path in the Gateway.
   e2SocketDir: /var/run/orca/e2
-  # Set false when gateway.image has no /gateway binary (e.g. the pause image).
+  # Node directory of the E3 sockets, shared with the dApps. dApp charts mount this path, so change both together.
+  e3IpcDir: /var/run/orca/e3-ipc
+  # Set false when gateway.image has no /gateway binary (e.g. the pause image). Also turns off the init container that
+  # prepares e3IpcDir.
   readinessProbe: true
