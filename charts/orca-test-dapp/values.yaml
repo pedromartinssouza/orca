@@ -1,7 +1,7 @@
 image:
   repository: orca-test-dapp
   pullPolicy: IfNotPresent
-  tag: "m2"
+  tag: "m3"
 
 # Set by ORCA: the Secret with the E3 token of this dApp, under the key "token".
 orca:

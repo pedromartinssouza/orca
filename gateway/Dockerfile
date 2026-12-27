@@ -5,9 +5,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libzmq3-dev nlohmann-json3-dev libsctp-dev libcurl4-openssl-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-# Same asn1c commit as the dApp-framework reference implementation. The configure probe for the Address Sanitizer hangs
+# The asn1c commit that libe3 pins in build_libe3. The configure probe for the Address Sanitizer hangs
 # on kernels with high mmap entropy, so it is disabled.
-ARG ASN1C_COMMIT=940dd5fa9f3917913fd487b13dfddfacd0ded06e
+ARG ASN1C_COMMIT=e4ee5e4832b51e6284f0a8ebf6e78dd7260e1dfb
 RUN git clone https://github.com/mouse07410/asn1c /tmp/asn1c \
     && cd /tmp/asn1c \
     && git checkout "$ASN1C_COMMIT" \
@@ -16,17 +16,18 @@ RUN git clone https://github.com/mouse07410/asn1c /tmp/asn1c \
     && make -j"$(nproc)" install \
     && rm -rf /tmp/asn1c
 
-# libe3 (E3AP) with the ORCA patch: dApp token, ID assignment by the RAN, heartbeat. Its own tests run in the test target.
-ARG LIBE3_COMMIT=8c4634a7eb7eb68122c452e5a18f1e1917b8ac59
+# libe3 (E3AP) with the ORCA patch: dApp token, ID assignment by the RAN, heartbeat. Its own tests run in the test
+# target and read the sources, so those stay.
+ARG LIBE3_COMMIT=f36265a3ff8455488c691f37003df8a634a17d37
 COPY third_party/libe3/orca.patch /tmp/orca.patch
 RUN git clone https://github.com/wineslab/libe3 /tmp/libe3 \
     && cd /tmp/libe3 \
     && git checkout "$LIBE3_COMMIT" \
     && git apply /tmp/orca.patch \
-    && cmake -S . -B /build-libe3 -DCMAKE_BUILD_TYPE=Release -DLIBE3_BUILD_TESTS=ON -DLIBE3_ENABLE_SWIG=OFF \
+    && cmake -S . -B /build-libe3 -DCMAKE_BUILD_TYPE=Release -DLIBE3_BUILD_TESTS=ON -DLIBE3_BUILD_EXAMPLES=OFF \
+       -DLIBE3_ENABLE_E2SM_DAPP=OFF \
     && cmake --build /build-libe3 -j"$(nproc)" \
-    && cmake --install /build-libe3 \
-    && rm -rf /tmp/libe3
+    && cmake --install /build-libe3
 
 FROM libe3 AS build
 COPY . /src

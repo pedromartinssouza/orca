@@ -64,6 +64,7 @@ struct dapp {
       c.vendor              = "test";
       c.auth_token          = token;
       c.heartbeat_period    = 100ms;
+      c.reconnect_interval_ms = 0; // the tests decide when a dApp sets up again
       c.log_level           = 0;
       agent                 = std::make_unique<libe3::E3Agent>(c);
       agent->set_indication_handler([this](const libe3::IndicationMessage& m) {
@@ -74,7 +75,7 @@ struct dapp {
       last = agent->wait_for_setup(2s);
     } while (last != libe3::ErrorCode::SUCCESS && sys_clock::now() < end);
   }
-  bool is_setup() const { return agent->is_setup(); }
+  bool is_setup() const { return agent->dapp_id().has_value(); }
   void subscribe() { CHECK(agent->subscribe(1, {1}, {}) == libe3::ErrorCode::SUCCESS); }
 
   std::mutex                      mutex;

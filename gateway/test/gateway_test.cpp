@@ -4,6 +4,7 @@
 #include "fake_hook.h"
 #include "hook_client.h"
 #include "E2SM-DAPP-RANFunctionDefinition.h"
+#include "RANfunction-Name.h"
 #include "DAppE3Subscription-Item.h"
 #include "DAppE3Subscription-List.h"
 #include "RANFunctionDefinition-Report-Item.h"
@@ -33,10 +34,10 @@ static void definition_decodes()
       nullptr, &asn_DEF_E2SM_DAPP_RANFunctionDefinition, reinterpret_cast<void**>(&msg), def.data(), def.size());
   CHECK(res.code == RC_OK);
   auto text = [](const PrintableString_t& s) { return std::string(reinterpret_cast<const char*>(s.buf), s.size); };
-  CHECK(text(msg->ranFunction_Name.ranFunction_ShortName) == "E2SM-DAPP");
-  CHECK(text(msg->ranFunction_Name.ranFunction_E2SM_OID) == "1.3.6.1.4.1.53148.1.1.255.3");
-  CHECK(text(msg->ranFunction_Name.ranFunction_Description) == "DAPP Service Model for E2/E3 bridge");
-  CHECK(msg->ranFunction_Name.ranFunction_Instance == nullptr);
+  CHECK(text(msg->ranFunction_Name->ranFunction_ShortName) == "E2SM-DAPP");
+  CHECK(text(msg->ranFunction_Name->ranFunction_E2SM_OID) == "1.3.6.1.4.1.53148.1.1.255.3");
+  CHECK(text(msg->ranFunction_Name->ranFunction_Description) == "DAPP Service Model for E2/E3 bridge");
+  CHECK(msg->ranFunction_Name->ranFunction_Instance == nullptr);
   CHECK(msg->ranFunctionDefinition_EventTrigger == nullptr && msg->ranFunctionDefinition_Report == nullptr &&
         msg->ranFunctionDefinition_Control == nullptr);
   ASN_STRUCT_FREE(asn_DEF_E2SM_DAPP_RANFunctionDefinition, msg);
