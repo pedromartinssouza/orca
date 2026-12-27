@@ -1,21 +1,20 @@
 # libe3 with the ORCA patch
 
-The Gateway speaks E3AP to its dApps with [wineslab/libe3](https://github.com/wineslab/libe3) at commit `8c4634a7eb7eb68122c452e5a18f1e1917b8ac59`. The Dockerfile clones that commit, applies `orca.patch` and installs the result. libe3's own tests, including the ones the patch adds, run in the `test` target (`make gateway-test`).
+The Gateway speaks E3AP to its dApps with [wineslab/libe3](https://github.com/wineslab/libe3) 0.7.1, commit `f36265a315`. The Dockerfile clones that commit, applies `orca.patch` and installs the result. libe3's own tests, including the ones the patch adds, run in the `test` target (`make gateway-test`).
 
-Both peers need the patch: the E3AP ASN.1 has no extension marker, so a stock libe3 cannot decode the new fields.
+The patch keeps the messages compatible: an unpatched libe3 of the same version reads a setup request that carries a token, and the patched one reads a setup request without it. An unpatched RAN logs an error for each heartbeat and drops it.
 
 ## What the patch adds
 
+Everything is off by default, so without the new settings the library behaves like upstream.
+
 - `authToken` (optional) in `E3-SetupRequest`, exposed as `E3Config::auth_token` (dApp role) and `SetupRequest::auth_token`.
-- `E3Config::setup_validator` (RAN role): returns the dApp ID to assign, or `nullopt` to reject the setup. A stale registration under the same ID is replaced.
-- `E3-Heartbeat` as `E3-PDU` choice `heartbeat [11]`. A set-up dApp sends one every `E3Config::heartbeat_period` (default 1 s). The RAN unregisters a dApp silent for `E3Config::heartbeat_timeout` (default 3 s). A heartbeat from an unknown ID is answered with a `ReleaseMessage`.
+- `E3Config::setup_validator` (RAN role): returns the dApp ID to assign, or `nullopt` to refuse the setup with the cause `authorizationRejected`. A stale registration under the same ID is replaced.
+- `E3-Heartbeat` as `E3-PDU` choice `heartbeat [12]`. With `E3Config::heartbeat_period`, a set-up dApp sends one per period. With `E3Config::heartbeat_timeout`, the RAN unregisters a dApp that sent nothing for that long. A heartbeat from an unknown ID is answered with a `ReleaseMessage`. The idle time of upstream (`dapp_idle_timeout_s`) has a resolution of seconds, and a dApp that only listens sends nothing to reset it.
 - `DAppEvent` and `E3Agent::set_dapp_event_handler` (RAN role): `REGISTERED`, `SUBSCRIBED`, `UNSUBSCRIBED`, `RELEASED`, `TIMED_OUT`.
-- `E3Agent::release_dapp(id)` (RAN role): sends a `ReleaseMessage` and unregisters the dApp. `E3Agent::is_setup()` (dApp role) turns false when the RAN releases the dApp, which can then `stop()` and `start()` to set up again.
-- The dApp role now records its subscriptions, so `unsubscribe()` works. Upstream never filled that state.
+- `E3Agent::release_dapp(id)` (RAN role): sends a `ReleaseMessage` and unregisters the dApp.
 
-## The upstream bug it fixes
-
-When `register_dapp()` failed, `handle_setup_request` still encoded the negative `SetupResponse` with `dAppIdentifier = 0`. That is outside `E3-DAppID (1..100)`, the encoder failed and the dApp got no reply at all, only a timeout. The patch omits `dAppIdentifier` from a negative response. `wait_for_setup()` also returned success on a negative response, and now returns `CONNECTION_FAILED`.
+The token and the heartbeat exist only in the ASN.1 encoding, the one the Gateway uses.
 
 ## Regenerating the patch
 

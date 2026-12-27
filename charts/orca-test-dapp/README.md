@@ -9,4 +9,4 @@ It is also the example of the dApp chart contract, which [`docs/design/dapp-life
 - Any UID works: libe3 opens the sockets to every user, and the token decides who gets a session. This chart runs as 65532, like the Gateway.
 - Run one replica with the `Recreate` strategy: a token belongs to one E3 session.
 
-Build the image with `make test-dapp-docker-build IMG_TEST_DAPP=orca-test-dapp:m2`.
+Build the image with `make test-dapp-docker-build IMG_TEST_DAPP=orca-test-dapp:m3`.

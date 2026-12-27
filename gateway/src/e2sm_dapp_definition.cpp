@@ -4,6 +4,7 @@
 #include "DAppE3Subscription-List.h"
 #include "RANFunctionDefinition-Report-Item.h"
 #include "RANFunctionDefinition-Report.h"
+#include "RANfunction-Name.h"
 #include "SubscribedE3RANFunction-ID.h"
 
 #include <algorithm>
@@ -24,10 +25,13 @@ static PrintableString_t printable(const char* text)
 
 std::vector<uint8_t> encode_e2sm_dapp_ran_function_definition(const std::vector<dapp_subscription>& dapps)
 {
-  E2SM_DAPP_RANFunctionDefinition_t msg        = {};
-  msg.ranFunction_Name.ranFunction_ShortName   = printable(e2sm_dapp_short_name);
-  msg.ranFunction_Name.ranFunction_E2SM_OID    = printable(e2sm_dapp_oid);
-  msg.ranFunction_Name.ranFunction_Description = printable(e2sm_dapp_description);
+  RANfunction_Name_t name      = {};
+  name.ranFunction_ShortName   = printable(e2sm_dapp_short_name);
+  name.ranFunction_E2SM_OID    = printable(e2sm_dapp_oid);
+  name.ranFunction_Description = printable(e2sm_dapp_description);
+
+  E2SM_DAPP_RANFunctionDefinition_t msg = {};
+  msg.ranFunction_Name                  = &name;
 
   // The ASN.1 lists only point at these, which outlive the encoder call. Deques keep the addresses stable.
   // Merge duplicate IDs, drop dApps without functions and keep within the ASN.1 limits (256 dApps, 64 functions each).

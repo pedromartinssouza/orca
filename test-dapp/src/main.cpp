@@ -57,6 +57,8 @@ static bool run_session(const std::string& ipc_dir, const std::string& token)
   c.dapp_version        = "0.1.0";
   c.vendor              = "orca";
   c.auth_token          = token;
+  c.heartbeat_period    = 1s; // the Gateway ends the session after 3 s without one
+  c.reconnect_interval_ms = 0; // main() sets up again, with a fresh token
   c.log_level           = 2;
 
   unsigned long  seq = 0; // counts the indications of this session
@@ -79,9 +81,10 @@ static bool run_session(const std::string& ipc_dir, const std::string& token)
   }
   log_line("setup dapp=" + std::to_string(agent.dapp_id().value_or(0)));
 
-  // Repeats a subscription that got no answer. The RAN accepts one that it already has.
-  for (int i = 0; agent.is_setup(); ++i) {
-    if (i % 20 == 0 && agent.subscribed_ran_functions().empty()) {
+  // Repeats every 500 ms a subscription that got no answer. The first one is lost if the ZMQ sockets of a restarted
+  // Gateway are not connected yet. The RAN accepts one that it already has.
+  for (int i = 0; agent.dapp_id(); ++i) {
+    if (i % 5 == 0 && agent.subscribed_ran_functions().empty()) {
       agent.subscribe(metrics_function, {metrics_telemetry}, {});
     }
     std::this_thread::sleep_for(100ms);

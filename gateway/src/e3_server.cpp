@@ -15,7 +15,7 @@ public:
   uint32_t              ran_function_id() const override { return du_metrics_function; }
   std::vector<uint32_t> telemetry_ids() const override { return {du_metrics_telemetry}; }
   std::vector<uint32_t> control_ids() const override { return {}; }
-  // E3AP requires at least one byte. Without it libe3 fails to encode the setup response, and the dApp gets none.
+  // E3AP requires at least one byte. Without it libe3 leaves the function out of the setup response.
   std::vector<uint8_t> ran_function_data() const override
   {
     const std::string n = name();
@@ -82,10 +82,6 @@ e3_server::e3_server(std::string                                                
         // On the setup thread, libe3 unsubscribes only the session that the new one replaces. Passing it on would
         // withdraw the dApp from the RIC for a moment.
         if (event == libe3::DAppEvent::UNSUBSCRIBED && on_setup_thread) {
-          return;
-        }
-        // libe3 accepts subscriptions to functions that do not exist. The RIC must not see those.
-        if (event == libe3::DAppEvent::SUBSCRIBED && function != du_metrics_function) {
           return;
         }
         on_event(event, dapp_id, function);

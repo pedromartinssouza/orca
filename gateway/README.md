@@ -20,7 +20,7 @@ Everything runs inside Docker, which provides asn1c:
 
 ```sh
 make gateway-test
-make gateway-docker-build IMG_GATEWAY=orca-gateway:m2
+make gateway-docker-build IMG_GATEWAY=orca-gateway:m3
 ```
 
 ## ASN.1 source
