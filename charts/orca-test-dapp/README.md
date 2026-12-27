@@ -5,7 +5,7 @@ A dApp that sets up over E3 with the token from ORCA, subscribes to the DU metri
 It is also the example of the dApp chart contract, which [`docs/design/dapp-lifecycle.md`](../../docs/design/dapp-lifecycle.md) explains:
 
 - Mount the Secret named by the Helm value `orca.e3TokenSecret` at `/var/run/orca/e3`, so the token is the file `/var/run/orca/e3/token`.
-- Mount the node directory `/var/run/orca/e3-ipc` at the same path. It holds the E3 sockets of the Gateway.
+- Mount the node directory `/var/run/orca/e3-ipc` at the same path, read-only. It holds the E3 sockets of the Gateway, which a dApp only connects to.
 - Any UID works: libe3 opens the sockets to every user, and the token decides who gets a session. This chart runs as 65532, like the Gateway.
 - Run one replica with the `Recreate` strategy: a token belongs to one E3 session.
 

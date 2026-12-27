@@ -32,6 +32,7 @@ spec:
               readOnly: true
             - name: e3-ipc
               mountPath: /var/run/orca/e3-ipc
+              readOnly: true
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
