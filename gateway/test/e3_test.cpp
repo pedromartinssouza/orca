@@ -16,6 +16,9 @@ using json = nlohmann::json;
 static const char tok_hash[]  = "1a7674eb4ee78df7e1ac439a93c3fa8e3c945784d4dec9fd8e3011738b2f1d62";
 static const char tok2_hash[] = "8690c3af015e6294ff67fcfd334f181a4704b579e9b2bce79ec9716ac62da2d6";
 
+// The link under test. The Gateway inherits the variable.
+static const bool posix = std::getenv("GATEWAY_E3_LINK") && std::strcmp(std::getenv("GATEWAY_E3_LINK"), "posix") == 0;
+
 static json spec(uint32_t id, const char* hash, int64_t generation = 1)
 {
   return json::array({{{"dappId", id}, {"tokenHash", hash}, {"generation", generation}}});
@@ -50,20 +53,23 @@ static bool eventually(Pred pred, std::chrono::milliseconds limit = 5s)
 
 struct dapp {
   // Sets up with the token. A rejected dApp starts over, like a real one.
-  explicit dapp(const std::string& token, std::chrono::milliseconds limit = 5s)
+  explicit dapp(const std::string&        token,
+                std::chrono::milliseconds limit            = 5s,
+                std::chrono::milliseconds heartbeat_period = 100ms)
   {
     const auto end = sys_clock::now() + limit;
     do {
       libe3::E3Config c;
       c.role                = libe3::E3Role::DAPP;
-      c.setup_endpoint      = "ipc:///tmp/gateway_test_e3/setup";
+      c.link_layer          = posix ? libe3::E3LinkLayer::POSIX : libe3::E3LinkLayer::ZMQ;
+      c.setup_endpoint      = posix ? "ipc:///tmp/gateway_test_e3/e3" : "ipc:///tmp/gateway_test_e3/setup";
       c.subscriber_endpoint = "ipc:///tmp/gateway_test_e3/dapp_socket";
       c.publisher_endpoint  = "ipc:///tmp/gateway_test_e3/e3_socket";
       c.dapp_name           = "secret-name";
       c.dapp_version        = "1.0.0";
       c.vendor              = "test";
       c.auth_token          = token;
-      c.heartbeat_period    = 100ms;
+      c.heartbeat_period    = heartbeat_period;
       c.reconnect_interval_ms = 0; // the tests decide when a dApp sets up again
       c.log_level           = 0;
       agent                 = std::make_unique<libe3::E3Agent>(c);
@@ -173,11 +179,62 @@ static void dapp_killed_is_withdrawn()
   // The warnings of libe3 reach the pod log.
   std::ifstream     file("/tmp/gateway_e3_test.log");
   const std::string log((std::istreambuf_iterator<char>(file)), {});
-  CHECK(log.find("event=heartbeat_timeout dapp=5") != std::string::npos);
-  CHECK(log.find("missed its heartbeat deadline") != std::string::npos);
+  CHECK(log.find("event=dapp_lost dapp=5") != std::string::npos);
+  CHECK(posix || log.find("missed its heartbeat deadline") != std::string::npos);
 }
 
-// A dApp that restarts within the heartbeat timeout stays on the RIC.
+// A dApp that hangs keeps its connection open.
+static void silent_dapp_is_withdrawn()
+{
+  setenv("GATEWAY_HEARTBEAT_TIMEOUT_MS", "1000", 1);
+  fixture f;
+  unsetenv("GATEWAY_HEARTBEAT_TIMEOUT_MS");
+  dapp d("tok", 5s, 0ms);
+  CHECK(d.is_setup());
+  d.subscribe();
+  f.hook.expect(modify_frame({{5, {1}}}));
+  f.hook.send(confirmed_at(2));
+  const auto start = sys_clock::now();
+  f.hook.expect(modify_frame({}));
+  CHECK(sys_clock::now() - start < 2s);
+}
+
+// POSIX: the withdrawal does not wait for the heartbeat timeout of 3 s.
+static void closed_connection_is_withdrawn_at_once()
+{
+  fixture    f;
+  auto       d     = f.advertise();
+  const auto start = sys_clock::now();
+  d.reset(); // sends no release
+  f.hook.expect(modify_frame({}));
+  CHECK(sys_clock::now() - start < 500ms);
+}
+
+// POSIX: the dApp comes back while its withdrawal is still on its way to the RIC.
+static void restarted_dapp_is_advertised_again()
+{
+  fixture f;
+  auto    d = f.advertise();
+  d.reset();
+  f.hook.expect(modify_frame({}));
+  d = std::make_unique<dapp>("tok");
+  CHECK(d->is_setup() && *d->agent->dapp_id() == 5);
+  d->subscribe();
+  f.hook.send(confirmed_at(3));
+  f.hook.expect(modify_frame({{5, {1}}}));
+  f.hook.send(confirmed_at(4));
+  CHECK(f.hook.inventory.status_becomes(5, 1, true, true));
+}
+
+static void unknown_link_is_refused()
+{
+  // grep succeeds only if the Gateway says why it stopped.
+  CHECK(std::system(("GATEWAY_E3_LINK=tcp NODE_NAME=n timeout 3 " + std::string(gateway_path) +
+                     " 2>&1 | grep -q '^GATEWAY_E3_LINK must be zmq or posix$'")
+                        .c_str()) == 0);
+}
+
+// ZMQ: a dApp that restarts within the heartbeat timeout stays on the RIC.
 static void restarted_dapp_stays_advertised()
 {
   fixture f;
@@ -190,7 +247,7 @@ static void restarted_dapp_stays_advertised()
   CHECK(f.hook.inventory.status_becomes(5, 1, true, true));
 }
 
-// A restarted dApp that does not subscribe again must not stay listed under the subscriptions of its old session.
+// ZMQ: a restarted dApp that does not subscribe again must not stay listed under the subscriptions of its old session.
 static void restarted_dapp_without_subscription_is_withdrawn()
 {
   setenv("GATEWAY_HEARTBEAT_TIMEOUT_MS", "1500", 1);
@@ -348,8 +405,15 @@ int main(int argc, char** argv)
   RUN(wrong_token_rejected);
   RUN(du_metrics_reach_dapp);
   RUN(dapp_killed_is_withdrawn);
-  RUN(restarted_dapp_stays_advertised);
-  RUN(restarted_dapp_without_subscription_is_withdrawn);
+  RUN(silent_dapp_is_withdrawn);
+  RUN(unknown_link_is_refused);
+  if (posix) {
+    RUN(closed_connection_is_withdrawn_at_once);
+    RUN(restarted_dapp_is_advertised_again);
+  } else {
+    RUN(restarted_dapp_stays_advertised);
+    RUN(restarted_dapp_without_subscription_is_withdrawn);
+  }
   RUN(unknown_function_is_not_advertised);
   RUN(hung_api_server_does_not_delay_withdrawal);
   RUN(hook_reconnect_during_hung_write);

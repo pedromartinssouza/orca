@@ -26,6 +26,9 @@ spec:
             runAsGroup: 65532
             runAsNonRoot: true
             allowPrivilegeEscalation: false
+          env:
+            - name: E3_LINK
+              value: {{ .Values.orca.e3Link | quote }}
           volumeMounts:
             - name: e3-token
               mountPath: /var/run/orca/e3

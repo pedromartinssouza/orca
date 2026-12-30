@@ -44,14 +44,17 @@ private:
 // Set on the thread that runs the setups, by the validator.
 static thread_local bool on_setup_thread = false;
 
-static libe3::E3Config make_config(const std::string&                                                ipc_dir,
+static libe3::E3Config make_config(libe3::E3LinkLayer                                                link,
+                                   const std::string&                                                ipc_dir,
                                    std::chrono::milliseconds                                         heartbeat_timeout,
                                    std::function<std::optional<uint32_t>(const std::string& token)> validator)
 {
   libe3::E3Config c;
   c.role                = libe3::E3Role::RAN;
   c.ran_identifier      = "orca-gateway";
-  c.setup_endpoint      = "ipc://" + ipc_dir + "/setup";
+  c.link_layer          = link;
+  // POSIX has one socket for everything and ignores the other two endpoints.
+  c.setup_endpoint      = "ipc://" + ipc_dir + (link == libe3::E3LinkLayer::POSIX ? "/e3" : "/setup");
   c.subscriber_endpoint = "ipc://" + ipc_dir + "/dapp_socket";
   c.publisher_endpoint  = "ipc://" + ipc_dir + "/e3_socket";
   c.heartbeat_timeout   = heartbeat_timeout;
@@ -63,11 +66,12 @@ static libe3::E3Config make_config(const std::string&                           
   return c;
 }
 
-e3_server::e3_server(std::string                                                       ipc_dir,
+e3_server::e3_server(libe3::E3LinkLayer                                                link,
+                     std::string                                                       ipc_dir,
                      std::chrono::milliseconds                                         heartbeat_timeout,
                      std::function<std::optional<uint32_t>(const std::string& token)> validator,
                      libe3::DAppEventHandler                                           on_event) :
-  agent(make_config(ipc_dir, heartbeat_timeout, std::move(validator)))
+  agent(make_config(link, ipc_dir, heartbeat_timeout, std::move(validator)))
 {
   // By default libe3 logs to a file in /tmp, which kubectl logs does not show.
   libe3::Logger::instance().set_callback([](libe3::LogLevel, const std::string& component, const std::string& message) {

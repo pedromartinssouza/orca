@@ -15,4 +15,7 @@ foreach(target test-dapp dapp_test)
 endforeach()
 
 enable_testing()
-add_test(NAME dapp_test COMMAND dapp_test $<TARGET_FILE:test-dapp>)
+foreach(link zmq posix)
+  add_test(NAME dapp_test_${link} COMMAND dapp_test $<TARGET_FILE:test-dapp>)
+  set_tests_properties(dapp_test_${link} PROPERTIES ENVIRONMENT E3_LINK=${link})
+endforeach()

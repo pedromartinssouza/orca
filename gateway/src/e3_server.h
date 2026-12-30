@@ -19,7 +19,8 @@ public:
   // The validator returns the dApp ID for a token, or nullopt to reject the setup. After it accepts, on_event reports
   // REGISTERED for that ID on the same thread, before the next validator call. Both run on libe3 threads: they must not
   // block for long, and on_event must not call release. A setup that replaces a session reports only REGISTERED.
-  e3_server(std::string                                                       ipc_dir,
+  e3_server(libe3::E3LinkLayer                                                link,
+            std::string                                                       ipc_dir,
             std::chrono::milliseconds                                         heartbeat_timeout,
             std::function<std::optional<uint32_t>(const std::string& token)> validator,
             libe3::DAppEventHandler                                           on_event);

@@ -127,7 +127,7 @@ actions core::on_gone(uint32_t id, bool timed_out)
   if (sessions.erase(id) == 0) {
     return out;
   }
-  out.log.push_back(dapp_line(timed_out ? "heartbeat_timeout" : "released", id));
+  out.log.push_back(dapp_line(timed_out ? "dapp_lost" : "released", id));
   step(out);
   return out;
 }

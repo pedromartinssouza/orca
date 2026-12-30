@@ -90,7 +90,7 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	var gatewayImage, gatewayNamespace, gatewayE2SocketDir, gatewayE3IPCDir string
+	var gatewayImage, gatewayNamespace, gatewayE2SocketDir, gatewayE3IPCDir, gatewayE3Link string
 	var gatewayReadinessProbe bool
 	flag.StringVar(&gatewayImage, "gateway-image", "", "Image of the per-node Gateway RAN Function pod.")
 	flag.StringVar(&gatewayNamespace, "gateway-namespace", "orca-system", "Namespace of the per-node Gateway Deployments.")
@@ -98,6 +98,8 @@ func main() {
 		"Node directory shared by the DU and the Gateway; the Gateway mounts it at the same path.")
 	flag.StringVar(&gatewayE3IPCDir, "gateway-e3-ipc-dir", "/var/run/orca/e3-ipc",
 		"Node directory of the E3 sockets, shared by the Gateway and the dApps; the Gateway mounts it at the same path.")
+	flag.StringVar(&gatewayE3Link, "gateway-e3-link", "zmq",
+		"E3 link between the Gateways and the dApps, zmq or posix. ORCA passes it to both.")
 	flag.BoolVar(&gatewayReadinessProbe, "gateway-readiness-probe", true,
 		"Add the /gateway --check-ready readiness probe and the E3 directory init container to the Gateway pods. "+
 			"Turn off for placeholder images.")
@@ -108,6 +110,11 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	if gatewayE3Link != "zmq" && gatewayE3Link != "posix" {
+		setupLog.Error(nil, "--gateway-e3-link must be zmq or posix", "value", gatewayE3Link)
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -242,6 +249,7 @@ func main() {
 		GatewayNamespace:      gatewayNamespace,
 		GatewayE2SocketDir:    gatewayE2SocketDir,
 		GatewayE3IPCDir:       gatewayE3IPCDir,
+		GatewayE3Link:         gatewayE3Link,
 		GatewayReadinessProbe: gatewayReadinessProbe,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DappManifest")
