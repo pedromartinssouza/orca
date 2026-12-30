@@ -7,6 +7,7 @@ The Gateway runs next to an O-DU and registers the E2SM-DAPP RAN Function with t
 | `GATEWAY_E2_SOCKET` | `/var/run/orca/e2/du.sock` | Socket of the DU |
 | `NODE_NAME` | none, required | Node, and name of its DappInventory |
 | `GATEWAY_E3_IPC_DIR` | `/var/run/orca/e3-ipc` | Directory of the E3 sockets, shared with the dApps. It must exist |
+| `GATEWAY_E3_LINK` | `zmq` | E3 link of all dApps of the node, `zmq` or `posix`. On `posix` a dApp is also withdrawn as soon as its connection closes |
 | `GATEWAY_HEARTBEAT_TIMEOUT_MS` | `3000` | A dApp silent for this long is withdrawn |
 | `GATEWAY_API_SERVER` | `https://kubernetes.default.svc` | Kubernetes API, used with the pod's ServiceAccount |
 

@@ -367,7 +367,12 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "GATEWAY_HEARTBEAT_TIMEOUT_MS is not a positive number\n");
     return 1;
   }
-  std::fprintf(stderr, "Gateway starting on node %s\n", node.c_str());
+  const std::string link = env("GATEWAY_E3_LINK", "zmq");
+  if (link != "zmq" && link != "posix") {
+    std::fprintf(stderr, "GATEWAY_E3_LINK must be zmq or posix\n");
+    return 1;
+  }
+  std::fprintf(stderr, "Gateway starting on node %s, E3 link %s\n", node.c_str(), link.c_str());
   set_state("disconnected");
 
   static const std::string account = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -377,6 +382,7 @@ int main(int argc, char** argv)
   // Generation the validator accepted each dApp under. Only the setup thread of libe3 uses it.
   std::map<uint32_t, int64_t> generations;
   e3_server                   e3(
+      link == "posix" ? libe3::E3LinkLayer::POSIX : libe3::E3LinkLayer::ZMQ,
       ipc_dir,
       std::chrono::milliseconds(heartbeat_timeout_ms),
       [&](const std::string& token) {
