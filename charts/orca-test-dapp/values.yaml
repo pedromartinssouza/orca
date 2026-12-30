@@ -6,6 +6,8 @@ image:
 # Set by ORCA: the Secret with the E3 token of this dApp, under the key "token".
 orca:
   e3TokenSecret: ""
+  # Set by ORCA: the E3 link of the Gateway, zmq or posix.
+  e3Link: zmq
 
 resources:
   requests:

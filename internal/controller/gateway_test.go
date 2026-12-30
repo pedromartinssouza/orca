@@ -28,7 +28,8 @@ var _ = Describe("ensureGateway", func() {
 		}
 		r = &DappManifestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 			GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system",
-			GatewayE2SocketDir: "/var/run/orca/e2", GatewayE3IPCDir: "/var/run/orca/e3-ipc", GatewayReadinessProbe: true}
+			GatewayE2SocketDir: "/var/run/orca/e2", GatewayE3IPCDir: "/var/run/orca/e3-ipc", GatewayE3Link: "zmq",
+			GatewayReadinessProbe: true}
 	})
 
 	// newInventory creates the inventory and removes it and its Gateway afterwards (envtest has no GC).
@@ -134,6 +135,18 @@ var _ = Describe("ensureGateway", func() {
 		Expect(k8sClient.Get(ctx, key, after)).To(Succeed())
 		Expect(after.Spec.Template.Spec.Containers[0].ReadinessProbe).To(BeNil())
 		Expect(after.Spec.Template.Spec.InitContainers).To(BeEmpty())
+	})
+
+	It("passes the E3 link to the Gateway and changes it in an existing Deployment", func() {
+		inv := newInventory("node-l")
+		dep := &appsv1.Deployment{}
+		for _, link := range []string{"zmq", "posix"} {
+			r.GatewayE3Link = link
+			_, err := r.ensureGateway(ctx, inv)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: gatewayName("node-l"), Namespace: "orca-system"}, dep)).To(Succeed())
+			Expect(dep.Spec.Template.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "GATEWAY_E3_LINK", Value: link}))
+		}
 	})
 
 	It("keeps the E2 Node ID that the Gateway writes to the inventory status", func() {

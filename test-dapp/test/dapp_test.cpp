@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <libe3/libe3.hpp>
@@ -30,6 +31,9 @@ using sys_clock = std::chrono::steady_clock;
   } while (0)
 
 static const char* dapp_path;
+
+// The link under test. The test-dapp inherits the variable.
+static const bool posix = std::getenv("E3_LINK") && std::strcmp(std::getenv("E3_LINK"), "posix") == 0;
 
 // The bytes of du_metrics_layout_v2 in OCUDU's e2_ext_du_metrics_test.
 static const std::vector<uint8_t> layout_v2 = {
@@ -97,20 +101,7 @@ struct fixture {
   {
     CHECK(mkdtemp(dir) != nullptr);
     std::ofstream(file("token")) << token;
-    libe3::E3Config c;
-    c.role                = libe3::E3Role::RAN;
-    c.ran_identifier      = "test";
-    c.setup_endpoint      = "ipc://" + file("setup");
-    c.subscriber_endpoint = "ipc://" + file("dapp_socket");
-    c.publisher_endpoint  = "ipc://" + file("e3_socket");
-    c.log_level           = 0;
-    c.setup_validator     = [this](const libe3::SetupRequest& r) {
-      ++setups;
-      return r.auth_token == "tok" ? std::optional<uint32_t>(5) : std::nullopt;
-    };
-    ran = std::make_unique<libe3::E3Agent>(c);
-    CHECK(ran->register_sm(std::make_unique<metrics_model>()) == libe3::ErrorCode::SUCCESS);
-    CHECK(ran->start() == libe3::ErrorCode::SUCCESS);
+    start_ran();
 
     setenv("E3_IPC_DIR", dir, 1);
     setenv("E3_TOKEN_FILE", file("token").c_str(), 1);
@@ -121,6 +112,25 @@ struct fixture {
       execl(dapp_path, dapp_path, nullptr);
       _exit(127);
     }
+  }
+  void start_ran()
+  {
+    libe3::E3Config c;
+    c.role                = libe3::E3Role::RAN;
+    c.ran_identifier      = "test";
+    c.link_layer          = posix ? libe3::E3LinkLayer::POSIX : libe3::E3LinkLayer::ZMQ;
+    c.setup_endpoint      = "ipc://" + file(posix ? "e3" : "setup");
+    c.heartbeat_timeout   = 3s;
+    c.subscriber_endpoint = "ipc://" + file("dapp_socket");
+    c.publisher_endpoint  = "ipc://" + file("e3_socket");
+    c.log_level           = 0;
+    c.setup_validator     = [this](const libe3::SetupRequest& r) {
+      ++setups;
+      return r.auth_token == "tok" ? std::optional<uint32_t>(5) : std::nullopt;
+    };
+    ran = std::make_unique<libe3::E3Agent>(c);
+    CHECK(ran->register_sm(std::make_unique<metrics_model>()) == libe3::ErrorCode::SUCCESS);
+    CHECK(ran->start() == libe3::ErrorCode::SUCCESS);
   }
   ~fixture()
   {
@@ -171,6 +181,23 @@ static void dapp_sets_up_again_after_release()
   CHECK(f.setups == 2);
 }
 
+static void dapp_sets_up_again_after_a_gateway_restart()
+{
+  fixture f;
+  CHECK(eventually([&] { return f.subscribed(); }));
+  f.ran.reset();
+  f.start_ran();
+  CHECK(eventually([&] { return f.subscribed(); }));
+}
+
+static void unknown_link_is_refused()
+{
+  // grep succeeds only if the dApp says why it stopped.
+  CHECK(std::system(("E3_LINK=tcp timeout 3 " + std::string(dapp_path) +
+                     " 2>&1 | grep -q 'E3_LINK must be zmq or posix$'")
+                        .c_str()) == 0);
+}
+
 // The kubelet may update the token after the dApp started.
 static void rejected_dapp_backs_off_and_reads_the_token_again()
 {
@@ -207,6 +234,8 @@ int main(int argc, char** argv)
   RUN(rejects_malformed_metrics);
   RUN(logs_indications);
   RUN(dapp_sets_up_again_after_release);
+  RUN(dapp_sets_up_again_after_a_gateway_restart);
+  RUN(unknown_link_is_refused);
   RUN(rejected_dapp_backs_off_and_reads_the_token_again);
   RUN(sigterm_ends_the_dapp);
   std::fprintf(stderr, "test dApp tests passed\n");

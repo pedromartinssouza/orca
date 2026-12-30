@@ -104,6 +104,7 @@ func (r *DappManifestReconciler) ensureGateway(ctx context.Context, inv *cachev1
 		c.Env = upsert(c.Env, corev1.EnvVar{Name: "GATEWAY_E2_SOCKET", Value: r.GatewayE2SocketDir + "/du.sock"}, envName)
 		e3Env := corev1.EnvVar{Name: "GATEWAY_E3_IPC_DIR", Value: r.GatewayE3IPCDir}
 		c.Env = upsert(c.Env, e3Env, envName)
+		c.Env = upsert(c.Env, corev1.EnvVar{Name: "GATEWAY_E3_LINK", Value: r.GatewayE3Link}, envName)
 		mountHostDir := func(name, dir string) corev1.VolumeMount {
 			pod.Volumes = upsert(pod.Volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{
 				HostPath: &corev1.HostPathVolumeSource{Path: dir, Type: ptr.To(corev1.HostPathDirectoryOrCreate)},

@@ -64,6 +64,8 @@ type DappManifestReconciler struct {
 	GatewayE2SocketDir string
 	// GatewayE3IPCDir is the node directory of the E3 sockets, shared with the dApps and mounted at the same path.
 	GatewayE3IPCDir string
+	// GatewayE3Link is the E3 link of every Gateway and dApp, "zmq" or "posix".
+	GatewayE3Link string
 	// GatewayReadinessProbe adds the readiness probe to the Gateway container, and the init container that prepares
 	// GatewayE3IPCDir. Both run /gateway, which placeholder images lack.
 	GatewayReadinessProbe bool
@@ -307,8 +309,11 @@ func (r *DappManifestReconciler) reconcileHelmRelease(ctx context.Context, dappM
 
 	helmRepoName := helmRepositoryName(dappManifest)
 
-	// Chart contract: the chart mounts this Secret at /var/run/orca/e3/token.
-	values, err := json.Marshal(map[string]any{"orca": map[string]string{"e3TokenSecret": tokenSecret}})
+	// Chart contract: the chart mounts this Secret at /var/run/orca/e3/token and passes the link to the dApp.
+	values, err := json.Marshal(map[string]any{"orca": map[string]string{
+		"e3TokenSecret": tokenSecret,
+		"e3Link":        r.GatewayE3Link,
+	}})
 	if err != nil {
 		return err
 	}

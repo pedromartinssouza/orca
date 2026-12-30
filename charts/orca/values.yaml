@@ -27,6 +27,9 @@ gateway:
   e2SocketDir: /var/run/orca/e2
   # Node directory of the E3 sockets, shared with the dApps. dApp charts mount this path, so change both together.
   e3IpcDir: /var/run/orca/e3-ipc
+  # E3 link of all Gateways and dApps, zmq or posix. On posix a dApp leaves the RIC as soon as its connection closes. On
+  # zmq it leaves after 3 s without a heartbeat, so a shorter restart does not reach the RIC. A change restarts them all.
+  e3Link: zmq
   # Set false when gateway.image has no /gateway binary (e.g. the pause image). Also turns off the init container that
   # prepares e3IpcDir.
   readinessProbe: true

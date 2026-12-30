@@ -46,11 +46,13 @@ static void handle_termination(int)
 }
 
 // Runs one E3 session until the RAN releases it. Returns false if the setup failed.
-static bool run_session(const std::string& ipc_dir, const std::string& token)
+static bool run_session(bool posix, const std::string& ipc_dir, const std::string& token)
 {
   libe3::E3Config c;
   c.role                = libe3::E3Role::DAPP;
-  c.setup_endpoint      = "ipc://" + ipc_dir + "/setup";
+  c.link_layer          = posix ? libe3::E3LinkLayer::POSIX : libe3::E3LinkLayer::ZMQ;
+  // POSIX has one socket for everything and ignores the other two endpoints.
+  c.setup_endpoint      = "ipc://" + ipc_dir + (posix ? "/e3" : "/setup");
   c.subscriber_endpoint = "ipc://" + ipc_dir + "/dapp_socket";
   c.publisher_endpoint  = "ipc://" + ipc_dir + "/e3_socket";
   c.dapp_name           = "orca-test-dapp";
@@ -103,13 +105,18 @@ int main()
   });
 
   const std::string ipc_dir    = env("E3_IPC_DIR", "/var/run/orca/e3-ipc");
+  const std::string link       = env("E3_LINK", "zmq");
+  if (link != "zmq" && link != "posix") {
+    log_line("E3_LINK must be zmq or posix");
+    return 2;
+  }
   const std::string token_file = env("E3_TOKEN_FILE", "/var/run/orca/e3/token");
   for (auto backoff = 500ms;; backoff = std::min(backoff * 2, std::chrono::milliseconds(5s))) {
     std::string token;
     std::ifstream(token_file) >> token;
     if (token.empty()) {
       log_line("no token in " + token_file);
-    } else if (run_session(ipc_dir, token)) {
+    } else if (run_session(link == "posix", ipc_dir, token)) {
       backoff = 250ms; // set up again after 250 ms, then 500 ms
     } else {
       log_line("setup failed");

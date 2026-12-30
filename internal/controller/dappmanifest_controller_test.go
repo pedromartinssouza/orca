@@ -145,12 +145,12 @@ var _ = Describe("DappManifest Controller", func() {
 			return s
 		}
 
-		helmValuesSecret := func(key types.NamespacedName) string {
+		helmValues := func(key types.NamespacedName) map[string]string {
 			hr := &helmv2.HelmRelease{}
 			Expect(k8sClient.Get(ctx, key, hr)).To(Succeed())
 			var values map[string]map[string]string
 			Expect(json.Unmarshal(hr.Spec.Values.Raw, &values)).To(Succeed())
-			return values["orca"]["e3TokenSecret"]
+			return values["orca"]
 		}
 
 		condStatus := func(dm *cachev1alpha1.DappManifest, t string) metav1.ConditionStatus {
@@ -194,7 +194,7 @@ var _ = Describe("DappManifest Controller", func() {
 			}
 			reconciler = &DappManifestReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(),
 				GatewayImage: "example.com/gw:test", GatewayNamespace: "orca-system",
-				GatewayE2SocketDir: "/var/run/orca/e2", GatewayE3IPCDir: "/var/run/orca/e3-ipc"}
+				GatewayE2SocketDir: "/var/run/orca/e2", GatewayE3IPCDir: "/var/run/orca/e3-ipc", GatewayE3Link: "posix"}
 
 			By("creating the DappManifest resource")
 			Expect(k8sClient.Create(ctx, newDappManifest(namespacedName))).To(Succeed())
@@ -253,7 +253,7 @@ var _ = Describe("DappManifest Controller", func() {
 			Expect(k8sClient.Get(ctx, helmReleaseName, helmRelease)).To(Succeed())
 			Expect(helmRelease.Spec.TargetNamespace).To(Equal(targetNS))
 			Expect(helmRelease.Spec.PostRenderers[0].Kustomize.Patches[0].Patch).To(ContainSubstring("nodeName: node-a"))
-			Expect(helmValuesSecret(helmReleaseName)).To(Equal(name))
+			Expect(helmValues(helmReleaseName)).To(Equal(map[string]string{"e3TokenSecret": name, "e3Link": "posix"}))
 
 			Expect(dm.Finalizers).To(ContainElement(dappFinalizer))
 			Expect(dm.Status.DappID).To(Equal(int32(1)))
@@ -267,7 +267,7 @@ var _ = Describe("DappManifest Controller", func() {
 
 			Expect(reconcileOnce(namespacedName)).To(Succeed())
 			Expect(getEntry(namespacedName)).To(Equal(before))
-			Expect(helmValuesSecret(helmReleaseName)).To(Equal(name))
+			Expect(helmValues(helmReleaseName)).To(Equal(map[string]string{"e3TokenSecret": name, "e3Link": "posix"}))
 			getSecret(name)
 		})
 
@@ -335,7 +335,7 @@ var _ = Describe("DappManifest Controller", func() {
 			Expect(after.Generation).To(Equal(before.Generation + 1))
 			Expect(after.TokenHash).NotTo(Equal(before.TokenHash))
 			Expect(newName).NotTo(Equal(oldName))
-			Expect(helmValuesSecret(helmReleaseName)).To(Equal(newName))
+			Expect(helmValues(helmReleaseName)).To(HaveKeyWithValue("e3TokenSecret", newName))
 			Expect(after.TokenHash).To(Equal(hashToken(string(getSecret(newName).Data["token"]))))
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: oldName, Namespace: targetNS}, &corev1.Secret{})
 			Expect(errors.IsNotFound(err)).To(BeTrue())
