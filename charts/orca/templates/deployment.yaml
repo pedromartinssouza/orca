@@ -35,7 +35,7 @@ spec:
         - --gateway-namespace={{ .Release.Namespace }}
         - --gateway-e2-socket-dir={{ .Values.gateway.e2SocketDir }}
         - --gateway-e3-ipc-dir={{ .Values.gateway.e3IpcDir }}
-        - --gateway-e3-link={{ .Values.gateway.e3Link }}
+        - --gateway-e3-link={{ .Values.gateway.e3Link | default "zmq" }}
         - --gateway-readiness-probe={{ .Values.gateway.readinessProbe }}
         {{- if .Values.leaderElection.enabled }}
         - --leader-elect
